@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8"><title>PDF harness</title></head>
+<body><div id="result">loading</div><canvas id="c"></canvas>
+<script src="../vendor/pdf.min.js"></script>
+<script>
+var R = document.getElementById('result');
+window.onerror = function(m){ R.textContent = 'PDFTEST ERROR ' + m; };
+window.Worker = undefined;
+pdfjsLib.GlobalWorkerOptions.workerSrc = '../vendor/pdf.worker.min.js';
+R.textContent = 'step1 lib ok';
+fetch('fixtures/test.pdf').then(function(r){ R.textContent='step2 fetched'; return r.arrayBuffer(); })
+.then(function(data){ R.textContent='step3 bytes '+data.byteLength; return pdfjsLib.getDocument({data:data}).promise; })
+.then(function(pdf){
+R.textContent = 'step4 pages ' + pdf.numPages;
+return pdf.getPage(1).then(function(page){
+var viewport = page.getViewport({scale:2});
+var canvas = document.getElementById('c');
+canvas.width = viewport.width; canvas.height = viewport.height;
+return page.render({canvasContext:canvas.getContext('2d'), viewport:viewport}).promise
+.then(function(){ R.textContent = 'PDFTEST pages=' + pdf.numPages + ' rendered=' + canvas.width + 'x' + canvas.height; });
+});
+}).catch(function(e){ R.textContent = 'PDFTEST FAIL ' + e.message; });
+</script></body></html>

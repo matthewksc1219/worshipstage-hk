@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>敬拜投影台 WorshipStage HK — iPad 教會投影</title>
+<meta name="description" content="免費、冇廣告、本地優先嘅 iPad 教會投影工具：經文、歌詞、投影片編輯、即打即出、舞台屏。">
+<meta name="theme-color" content="#0f766e">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="favicon-32.png" sizes="32x32">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<header class="top">
+<img class="logo" src="icon-192.png" alt="" width="40" height="40">
+<div><div class="brand-name" data-i18n="appName">敬拜投影台</div><div class="brand-sub" data-i18n="appSub">WorshipStage HK</div></div>
+<div class="spacer"></div>
+<div class="seg" role="group" aria-label="mode">
+<button id="modeSimpleBtn" data-i18n="modeSimple">一般模式</button>
+<button id="modeAdvancedBtn" data-i18n="modeAdvanced">進階模式</button>
+</div>
+<select class="lang" id="langSelect" aria-label="Language / 語言">
+<option value="zh-Hant">繁體</option><option value="zh-Hans">简体</option><option value="en">English</option>
+</select>
+</header>
+<div class="notice update-bar" id="updateBar" role="status">
+<span data-i18n="updateAvailable">有新版本</span><span id="updateVer"></span>
+<button class="btn small primary" id="updateNowBtn" data-i18n="updateNow">更新</button>
+<button class="btn small" id="updateLaterBtn" data-i18n="updateLater">稍後</button>
+<button class="btn small" id="updateSkipBtn" data-i18n="updateSkip">跳過</button>
+</div>
+<nav class="tabs" id="tabs" aria-label="main"></nav>
+<main id="main"></main>
+<div id="projector" role="dialog" aria-label="projection">
+<div class="screen" id="projectorScreen"></div>
+<button class="zone left" id="zonePrev" aria-label="previous"></button>
+<button class="zone right" id="zoneNext" aria-label="next"></button>
+<div class="progress" id="projectorProgress"></div>
+</div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<div class="print-area" id="printArea"></div>
+<input type="file" id="filePicker" hidden>
+<script src="assets/core.js"></script>
+<script src="assets/i18n.js"></script>
+<script src="assets/bible-data.js"></script>
+<script src="assets/cloud.js"></script>
+<script src="vendor/jszip.min.js"></script>
+<script src="assets/app.js"></script>
+</body>
+</html>

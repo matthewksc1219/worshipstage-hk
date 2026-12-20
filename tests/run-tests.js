@@ -1,0 +1,209 @@
+#!/usr/bin/env node
+/* WorshipStage HK unit tests. Run: node tests/run-tests.js */
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const C = require('../assets/core.js');
+const I18N = require('../assets/i18n.js');
+const BIBLE = require('../assets/bible-data.js');
+let pass = 0, fail = 0;
+function ok(cond, name) {
+if (cond) { pass++; console.log('  ok - ' + name); }
+else { fail++; console.log('  FAIL - ' + name); }
+}
+function eq(a, b, name) { ok(JSON.stringify(a) === JSON.stringify(b), name + ' (' + JSON.stringify(a) + ')'); }
+
+/* reference parsing */
+let r = C.parseReference('約翰福音3:16');
+ok(r && r.bookId === 'JHN' && r.chapter === 3 && r.verseStart === 16, 'parse 約翰福音3:16');
+r = C.parseReference('約3:16-18');
+ok(r && r.bookId === 'JHN' && r.verseStart === 16 && r.verseEnd === 18, 'parse 約3:16-18');
+r = C.parseReference('詩23');
+ok(r && r.bookId === 'PSA' && r.wholeChapter, 'parse 詩23 whole chapter');
+r = C.parseReference('詩篇23:1-6');
+ok(r && r.verseEnd === 6, 'parse 詩篇23:1-6');
+r = C.parseReference('John 3:16');
+ok(r && r.bookId === 'JHN', 'parse John 3:16');
+r = C.parseReference('JHN 3:16');
+ok(r && r.bookId === 'JHN', 'parse JHN 3:16');
+r = C.parseReference('創1:1');
+ok(r && r.bookId === 'GEN', 'parse 創1:1');
+r = C.parseReference('林前13:4-7');
+ok(r && r.bookId === '1CO' && r.verseEnd === 7, 'parse 林前13:4-7');
+ok(C.parseReference('不存在書1:1') === null, 'reject unknown book');
+ok(C.parseReference('約99:1') === null, 'reject chapter out of range');
+ok(C.parseReference('') === null, 'reject empty');
+eq(C.BOOKS.length, 66, '66 books');
+
+/* pagination */
+eq(C.paginateVerses([1,2,3,4,5], 2).length, 3, 'verses per page 2');
+eq(C.paginateVerses([1,2,3], 1).length, 3, 'verses per page 1');
+let slides = C.paginateLyrics('[副歌]\na\nb\nc\nd\ne\n\nf\ng', '', 4);
+eq(slides.length, 3, 'lyrics pagination with section');
+eq(slides[0].section, '副歌', 'chorus section detected');
+slides = C.paginateLyrics('a\n---\nb', 'A\n---\nB', 4);
+eq(slides.length, 2, '--- separator');
+eq(slides[1].second[0], 'B', 'bilingual second line aligned');
+eq(C.paginateLyrics('a\nb\nc', '', 99)[0].lines.length, 3, 'invalid lines-per-page falls back');
+
+/* i18n alignment */
+const keys = Object.keys(I18N['zh-Hant']).sort();
+eq(Object.keys(I18N['zh-Hans']).sort(), keys, 'zh-Hans keys align');
+eq(Object.keys(I18N.en).sort(), keys, 'en keys align');
+ok(keys.length > 150, 'i18n key count ' + keys.length);
+
+/* secrets stripping */
+const stripped = C.stripSecrets({ a: 1, apiKey: 'x', cloud: { clientId: 'y', accessToken: 'z', keep: 2 },
+aiSlots: [{ key: 'k', model: 'm' }], oauthToken: 't' });
+eq(stripped, { a: 1, cloud: { keep: 2 }, aiSlots: [{ model: 'm' }] }, 'backup strips key/clientId/token');
+
+/* song txt round trip */
+const songs = [{ title: '歌一', author: 'A', ccli: '123', copyright: '© A', text: '[副歌]\nline1\n\nline2', secondText: 'second1' },
+{ title: '歌二', author: '', ccli: '', copyright: '', text: 'hello', secondText: '' }];
+const roundTrip = C.parseSongTxt(C.exportSongsTxt(songs));
+eq(roundTrip.length, 2, 'txt export/import song count');
+eq(roundTrip[0].title, '歌一', 'txt round trip title');
+eq(roundTrip[0].author, 'A', 'txt round trip author');
+ok(roundTrip[0].text.indexOf('[副歌]') >= 0, 'txt round trip section marker');
+eq(C.parseSongTxt('just lyrics', '檔名歌')[0].title, '檔名歌', 'single song uses filename');
+ok(C.exportServiceTxt({ name: '主日', items: [{ title: '詩歌', note: 'n', chords: 'G' }] }).indexOf('和弦: G') >= 0, 'service txt export');
+
+/* verse import (line format) */
+const vi = C.parseVerseImport('約翰福音 3:16 神愛世人\nJHN 3:17 text\nbad line');
+eq(vi.count, 2, 'verse line import count');
+eq(vi.skipped, 1, 'verse line import skipped counted');
+
+/* verse templates */
+const tplDir = path.join(__dirname, '..', 'docs', 'templates');
+let res = C.parseVerseTemplates(fs.readFileSync(path.join(tplDir, '01-經文快速貼上範本.txt'), 'utf8'));
+eq(res.format, 'quick', 'template 01 format');
+eq(res.entries.length, 2, 'template 01 entries (placeholder skipped)');
+eq(res.entries[0].refLabel, '約翰福音 3:16', 'template 01 ref label');
+ok(res.entries[0].translation.indexOf('1919') >= 0, 'template 01 translation');
+res = C.parseVerseTemplates(fs.readFileSync(path.join(tplDir, '02-經文逐節範本.txt'), 'utf8'));
+eq(res.entries[0].verses.length, 3, 'template 02 verse-by-verse');
+eq(C.paginateVerses(res.entries[0].verses, 2).length, 2, 'verse-by-verse pagination');
+res = C.parseVerseTemplates(fs.readFileSync(path.join(tplDir, '03-經文批量匯入範本.csv'), 'utf8'));
+eq(res.format, 'csv', 'template 03 csv format');
+eq(res.entries.length, 2, 'template 03 entries');
+eq(res.entries[0].tags, '救恩', 'template 03 tags');
+res = C.parseVerseTemplates(fs.readFileSync(path.join(tplDir, '04-講道經文清單範本.txt'), 'utf8'));
+eq(res.format, 'sermon', 'template 04 sermon format');
+eq(res.entries.length, 2, 'template 04 entries');
+eq(res.entries[0].purpose, '講道經文', 'template 04 purpose');
+/* CSV BOM + quotes */
+res = C.parseVerseTemplates('﻿出處,譯本,內容,備註,標籤\n"約3:16","和合本","a,b ""q""",note,tag');
+eq(res.entries[0].text, 'a,b "q"', 'CSV BOM + quoted field');
+/* errors are reported, not swallowed */
+res = C.parseVerseTemplates('# 亂寫一通\n內容\n\n---\n\n# 約3:16 | 和合本\n');
+ok(res.errors.length >= 2, 'import report lists errors (' + res.errors.length + ')');
+ok(res.errors.some(e => e.reason === 'missing-text'), 'missing text reported');
+/* duplicates */
+const dupEntries = C.parseVerseTemplates('# 約3:16 | 和合本\nx\n\n---\n\n# 約翰福音3:16 | 和合本\ny').entries;
+ok(C.findDuplicates(dupEntries, []).length === 1, 'duplicate reference detected');
+eq(C.detectReferenceInText('今日經文約3:16 好重要').labelZh, '約翰福音 3:16', 'detect reference in pasted text');
+
+/* slides */
+const slide = C.makeSlide('lowerThird');
+ok(slide.elements.length === 3, 'lower third template elements');
+const copy = C.duplicateSlide(slide);
+ok(copy.id !== slide.id && copy.elements[0].id !== slide.elements[0].id, 'duplicate slide new ids');
+eq(C.moveItem([1,2,3], 0, 2), [2,3,1], 'move item reorder');
+const verseSlides = C.slidesFromVerses([{ n: 16, text: 'x' }, { n: 17, text: 'y' }], '約翰福音 3', 'CUV');
+eq(verseSlides.length, 2, 'slides from verses');
+ok(verseSlides[0].elements[1].text.indexOf('16') >= 0, 'verse slide reference label');
+const lyricSlides = C.slidesFromLyrics(C.paginateLyrics('a\nb', '', 4), '歌', '© X');
+ok(lyricSlides[0].elements.some(e => e.text === '© X'), 'lyrics slide copyright line');
+const history = C.makeHistory(10);
+history.init({ n: 1 }); history.push({ n: 2 }); history.push({ n: 3 });
+eq(history.undo().n, 2, 'undo');
+eq(history.redo().n, 3, 'redo');
+const deckJson = JSON.parse(JSON.stringify(C.stripSecrets({ slides: [slide], apiKey: 'secret' })));
+ok(!('apiKey' in deckJson) && deckJson.slides[0].elements.length === 3, 'deck JSON round trip strips key');
+const pos = JSON.parse(JSON.stringify(slide.elements[0]));
+ok(pos.x === slide.elements[0].x && pos.w === slide.elements[0].w, 'element position/size save-restore');
+
+/* media */
+eq(C.mediaKind('a.MP4'), 'video', 'media kind mp4');
+eq(C.mediaKind('b.mov'), 'video', 'media kind mov');
+eq(C.mediaKind('c.pdf'), 'pdf', 'media kind pdf');
+eq(C.mediaKind('d.heic'), 'image', 'media kind heic');
+eq(C.mediaKind('e.xyz'), 'unknown', 'media kind unknown');
+eq(C.parsePageRange('1-3,5', 6), [1,2,3,5], 'pdf page range');
+eq(C.parsePageRange('9-12', 6), [], 'pdf page range out of bounds');
+const cues = C.parseSubtitles('1\n00:00:01,000 --> 00:00:03,500\nHello\n\n2\n00:00:04,000 --> 00:00:05,000\nWorld');
+eq(cues.length, 2, 'srt cues');
+eq(C.subtitleAt(cues, 2), 'Hello', 'subtitle at time');
+const vtt = C.parseSubtitles('WEBVTT\n\n00:01.000 --> 00:02.000\nHi');
+eq(vtt[0].text, 'Hi', 'vtt cue');
+eq(C.clampTrim(5, 3, 60), { start: 5, end: 60 }, 'video trim clamp');
+eq(C.clampTrim(0, 999, 60), { start: 0, end: 60 }, 'video trim end clamp');
+/* mixed service ordering uses moveItem (tested above) */
+
+/* bible demo data sanity */
+ok(BIBLE.DEMO.CUV['PSA 23'][1].indexOf('耶和華是我的牧者') === 0, 'CUV Psalm 23:1 demo');
+ok(BIBLE.DEMO.WEB['JHN 3'][16].indexOf('For God so loved') === 0, 'WEB John 3:16 demo');
+eq(C.compareVersion('1.0.1', '1.0.0'), 1, 'version compare');
+eq(C.formatClock(65), '1:05', 'format clock');
+
+eq(C.outputRect(1920, 1080, '16:9', 'contain'), { w: 1920, h: 1080, x: 0, y: 0, ratio: 16/9 }, 'output 16:9 in 1080p');
+eq(C.outputRect(1920, 1080, '4:3', 'contain').w, 1440, 'output 4:3 pillarbox width');
+eq(C.outputRect(1024, 768, '16:9', 'contain').h, 576, 'output 16:9 letterbox height');
+ok(C.outputRect(1024, 768, '16:9', 'cover').h >= 768, 'output cover fills');
+eq(C.outputRect(1180, 820, 'follow', 'contain').w, 1180, 'output follow screen');
+eq(C.safeScale(0), 1, 'safe margin 0');
+eq(C.safeScale(8), 0.84, 'safe margin 8%');
+eq(C.safeScale(99), 0.84, 'safe margin clamped');
+
+/* Canva link parsing (strict) */
+let cv = C.parseCanvaUrl('https://www.canva.com/design/DAGabc123XYZ/AbCdEfGh/view?utm_content=DAGabc123XYZ');
+ok(cv && cv.embedUrl === 'https://www.canva.com/design/DAGabc123XYZ/AbCdEfGh/view?embed', 'canva view link to embed');
+cv = C.parseCanvaUrl('https://www.canva.com/design/DAGabc123XYZ/view?embed');
+ok(cv && cv.embedUrl === 'https://www.canva.com/design/DAGabc123XYZ/view?embed', 'canva embed link kept');
+ok(C.parseCanvaUrl('https://evil.example.com/design/DAGabc123XYZ/view') === null, 'canva reject other host');
+ok(C.parseCanvaUrl('http://www.canva.com/design/DAGabc123XYZ/view') === null, 'canva reject http');
+ok(C.parseCanvaUrl('https://www.canva.com.evil.com/design/DAGabc123XYZ/view') === null, 'canva reject lookalike host');
+ok(C.parseCanvaUrl('javascript:alert(1)') === null, 'canva reject javascript scheme');
+ok(C.parseCanvaUrl('https://www.canva.com/design/DAGabc123XYZ') === null, 'canva reject missing view segment');
+ok(C.parseCanvaUrl('') === null, 'canva reject empty');
+
+/* PowerPoint / Keynote parsing with bundled JSZip + fixtures */
+const JSZip = require('../vendor/jszip.min.js');
+(async function () {
+try {
+const zip = await JSZip.loadAsync(fs.readFileSync(path.join(__dirname, 'fixtures', 'test.pptx')));
+const pres = C.parsePptxPresentation(
+await zip.file('ppt/presentation.xml').async('string'),
+C.parseRels(await zip.file('ppt/_rels/presentation.xml.rels').async('string')));
+eq(pres.slides, ['ppt/slides/slide2.xml', 'ppt/slides/slide1.xml'], 'pptx slide order from presentation.xml');
+ok(pres.width === 12192000 && pres.height === 6858000, 'pptx slide size 16:9');
+const rels1 = C.parseRels(await zip.file('ppt/slides/_rels/slide1.xml.rels').async('string'));
+const s1 = C.parsePptxSlide(await zip.file('ppt/slides/slide1.xml').async('string'), rels1, pres.width, pres.height);
+const texts1 = s1.elements.filter(e => e.type === 'text');
+ok(texts1.length === 2 && texts1[0].text === '第一頁標題' && texts1[0].bold, 'pptx title text box bold');
+ok(texts1[0].color === '#0F766E' && texts1[0].align === 'center', 'pptx title colour + align');
+ok(Math.abs(texts1[0].x - 7.5) < 0.2 && texts1[0].fontSize > 6, 'pptx title position + font size');
+const imgs1 = s1.elements.filter(e => e.type === 'image');
+ok(imgs1.length === 1 && imgs1[0].mediaPath === 'ppt/media/image1.png', 'pptx image via rels');
+ok(!!zip.file(imgs1[0].mediaPath), 'pptx image part exists in zip');
+const notes = C.parsePptxNotes(await zip.file('ppt/notesSlides/notesSlide1.xml').async('string'));
+eq(notes, '講者備註：提醒會眾', 'pptx speaker notes (page number dropped)');
+const s2 = C.parsePptxSlide(await zip.file('ppt/slides/slide2.xml').async('string'), {}, pres.width, pres.height);
+ok(s2.elements.some(e => e.type === 'text' && e.text === '第二頁標題'), 'pptx second slide text');
+ok(s2.warnings.indexOf('table') >= 0, 'pptx table warning reported');
+eq(C.mediaKind('deck.pptx'), 'pptx', 'media kind pptx');
+eq(C.mediaKind('deck.key'), 'keynote', 'media kind keynote');
+eq(C.mediaKind('deck.ppt'), 'ppt-old', 'media kind old ppt');
+const keyPdf = await JSZip.loadAsync(fs.readFileSync(path.join(__dirname, 'fixtures', 'test-preview.key')));
+eq(C.keynoteClassify(Object.keys(keyPdf.files)).type, 'preview-pdf', 'keynote preview pdf branch');
+const keyCover = await JSZip.loadAsync(fs.readFileSync(path.join(__dirname, 'fixtures', 'test-cover.key')));
+eq(C.keynoteClassify(Object.keys(keyCover.files)).type, 'cover-only', 'keynote cover-only branch');
+eq(C.keynoteClassify(['Index/Document.iwa']).type, 'none', 'keynote no preview branch');
+ok(Object.keys(I18N['zh-Hant']).length === 317, 'i18n 317 keys after canva/pptx');
+} catch (e) {
+fail++; console.log('  FAIL - pptx/keynote async tests: ' + e.message);
+}
+console.log('\n' + pass + '/' + (pass + fail) + ' tests passed');
+process.exit(fail ? 1 : 0);
+})();
+
