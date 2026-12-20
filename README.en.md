@@ -1,4 +1,4 @@
-# WorshipStage HK v1.0.1
+# WorshipStage HK v1.1.0
 
 A free, ad-free, local-first **iPad church projection** WebApp/PWA for small Hong Kong churches, fellowships and Sunday schools: pick scripture / lyrics / slides → preview → project, in three steps. A replacement for the end-of-life Limelight App (Ocean Reef Studios, last v3.2.4 / 2017); the public brand does not use the Limelight name (trademark risk).
 

@@ -1,4 +1,4 @@
-# 敬拜投影台 WorshipStage HK v1.0.1
+# 敬拜投影台 WorshipStage HK v1.1.0
 
 免费、无广告、本地优先的 **iPad 教会投影** WebApp/PWA，给香港中小教会、团契、主日学义工三步出屏：选经文／歌词／投影片 → 看预览 → 投影。是已 End of Life 的旧 Limelight App（Ocean Reef Studios，最后 v3.2.4／2017）的替代，公开品牌不用 Limelight（商标风险）。
 

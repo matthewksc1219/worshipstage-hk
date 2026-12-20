@@ -1,8 +1,8 @@
-/* WorshipStage HK v1.0.1 — iPad-first church projection. Local-first, no ads, no tracking. */
+/* WorshipStage HK v1.1.0 — iPad-first church projection. Local-first, no ads, no tracking. */
 (function () {
 'use strict';
 var C = window.WLCore, I18N = window.WLI18n, BIBLE = window.WLBible;
-var VERSION = '1.0.1';
+var VERSION = '1.1.0';
 var $ = function (s, r) { return (r || document).querySelector(s); };
 var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
@@ -14,7 +14,7 @@ theme: 'dark', bg: { kind: 'gradient', value: 'teal', mediaId: '' }, bgDim: 0.25
 layout: 'full', transition: 'fade',
 layers: { bg: true, text: true, overlay: true, logo: false },
 songs: [], favVerses: [], recentVerses: [], importedVerses: {}, importedLabel: '',
-services: [], currentServiceId: '', media: [], themes: [],
+services: [], currentServiceId: '', media: [], themes: [], history: [], snapshots: { service: [], editor: [] },
 editorDeck: null, aiSlots: [
 { provider: 'ollama', endpoint: 'http://localhost:11434/v1', model: '', key: '' },
 { provider: 'lmstudio', endpoint: 'http://localhost:1234/v1', model: '', key: '' },
@@ -31,6 +31,76 @@ catch (e) { state = JSON.parse(JSON.stringify(DEFAULTS)); }
 function save() { try { localStorage.setItem('wlhk.v1', JSON.stringify(state)); } catch (e) { toast(t('error') + ': storage full'); } }
 function t(key) { return (I18N[state.lang] && I18N[state.lang][key]) || I18N['zh-Hant'][key] || key; }
 function toast(msg) { var el = $('#toast'); el.textContent = msg; el.style.display = 'block'; clearTimeout(toast._h); toast._h = setTimeout(function () { el.style.display = 'none'; }, 2600); }
+
+
+/* ---------- usage history + auto snapshots (v1.1.0, device-only) ---------- */
+var suppressHistory = false;
+function ensureHistoryState() {
+if (!Array.isArray(state.history)) state.history = [];
+if (!state.snapshots || typeof state.snapshots !== 'object') state.snapshots = { service: [], editor: [] };
+if (!Array.isArray(state.snapshots.service)) state.snapshots.service = [];
+if (!Array.isArray(state.snapshots.editor)) state.snapshots.editor = [];
+/* migrate pre-v1.1 recent verses into the history centre, nothing lost */
+if (!state.history.length && state.recentVerses && state.recentVerses.length) {
+var now = Date.now();
+state.history = state.recentVerses.slice(0, 12).map(function (r, i) {
+return { id: C.uid('hist'), type: 'scripture', title: r, ref: r, time: now - i * 60000, deck: null };
+});
+}
+}
+function fmtTime(ts) {
+if (!ts) return '';
+try {
+return new Date(ts).toLocaleString(state.lang === 'en' ? 'en-GB' : state.lang === 'zh-Hans' ? 'zh-CN' : 'zh-HK',
+{ month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+} catch (e) { return new Date(ts).toISOString().slice(0, 16).replace('T', ' '); }
+}
+function recordHistory(type, title, deck, extra) {
+if (suppressHistory || !title) return;
+ensureHistoryState();
+extra = extra || {};
+var storedDeck = null;
+if (deck && deck.slides && deck.slides.length) {
+storedDeck = C.sanitizeForStorage(JSON.parse(JSON.stringify(deck)));
+if (JSON.stringify(storedDeck).length > 400000) storedDeck = null; /* keep entry, drop bulky deck */
+}
+var firstText = '';
+if (deck && deck.slides && deck.slides[0]) {
+var sl = deck.slides[0];
+firstText = sl.special === 'canva' ? (sl.canvaUrl || '') :
+(sl.elements || []).filter(function (e) { return e.type === 'text'; }).map(function (e) { return e.text; }).join(' ').slice(0, 60);
+}
+var entry = {
+id: C.uid('hist'), type: type, title: String(title).slice(0, 80), time: Date.now(),
+ref: extra.ref || '', mediaId: extra.mediaId || '', serviceId: extra.serviceId || '',
+service: extra.service ? C.sanitizeForStorage(JSON.parse(JSON.stringify(extra.service))) : null,
+deck: storedDeck,
+key: [type, title, extra.ref || '', extra.mediaId || '', extra.serviceId || '', firstText].join('|')
+};
+state.history = C.addHistory(state.history, entry, 30);
+save();
+}
+function snapshotService() {
+ensureHistoryState();
+var svc = state.services.filter(function (x) { return x.id === state.currentServiceId; })[0];
+if (!svc || !svc.items.length) return;
+state.snapshots.service = C.pushSnapshot(state.snapshots.service, {
+id: C.uid('snap'), time: Date.now(), title: svc.name, count: svc.items.length,
+data: C.sanitizeForStorage(JSON.parse(JSON.stringify(svc)))
+}, 10);
+save();
+}
+function snapshotEditor() {
+ensureHistoryState();
+var deck = state.editorDeck;
+if (!deck || !deck.slides || !deck.slides.length) return;
+state.snapshots.editor = C.pushSnapshot(state.snapshots.editor, {
+id: C.uid('snap'), time: Date.now(), title: deck.title || 'Slides', count: deck.slides.length,
+data: C.sanitizeForStorage(JSON.parse(JSON.stringify(deck)))
+}, 10);
+save();
+}
+ensureHistoryState();
 
 /* ---------- IndexedDB media ---------- */
 var mediaUrls = {};
@@ -79,6 +149,11 @@ var channel = ('BroadcastChannel' in window) ? new BroadcastChannel('wlhk-stage'
 
 function setPreview(deck, idx) {
 previewDeck = deck; previewIdx = idx || 0;
+if (deck && deck.slides && deck.slides.length && deck.title) {
+var kindMap = { scripture: 'scripture', lyrics: 'lyrics', slides: 'slides', media: 'media', canva: 'canva', pptx: 'pptx' };
+recordHistory(kindMap[deck.kind] || 'slides', deck.title, deck,
+deck.kind === 'scripture' ? { ref: deck.title } : {});
+}
 if (state.mode === 'simple') takeLive();
 renderPreviewLive();
 }
@@ -218,7 +293,7 @@ var VIEWS = [
 {id:'home', key:'navHome', simple:true}, {id:'scripture', key:'navScripture', simple:true},
 {id:'lyrics', key:'navLyrics', simple:true}, {id:'slides', key:'navSlides', simple:true},
 {id:'import', key:'navImport', simple:true}, {id:'instant', key:'navInstant', simple:true},
-{id:'project', key:'navProject', simple:true},
+{id:'project', key:'navProject', simple:true}, {id:'history', key:'navHistory', simple:true},
 {id:'media', key:'navMedia'}, {id:'service', key:'navService'}, {id:'stage', key:'navStage'},
 {id:'data', key:'navData'}, {id:'ai', key:'navAi'}, {id:'help', key:'navHelp', simple:true},
 {id:'settings', key:'navSettings', simple:true}
@@ -235,7 +310,7 @@ renderTabs();
 var main = $('#main');
 main.innerHTML = '';
 var fn = {home:viewHome, scripture:viewScripture, lyrics:viewLyrics, slides:viewSlides, import:viewImport,
-instant:viewInstant, project:viewProject, media:viewMedia, service:viewService, stage:viewStage,
+instant:viewInstant, project:viewProject, history:viewHistory, media:viewMedia, service:viewService, stage:viewStage,
 data:viewData, ai:viewAi, help:viewHelp, settings:viewSettings}[id] || viewHome;
 fn(main);
 window.scrollTo(0, 0);
@@ -306,6 +381,7 @@ main.appendChild(el(
 '<button class="entry" data-go="slides">🖼 ' + esc(t('homeSlides')) + '<span class="sub">16:9 · 4:3</span></button>' +
 '<button class="entry" data-go="import">🎬 ' + esc(t('navImport')) + '<span class="sub">MP4 · JPG · PDF</span></button>' +
 '<button class="entry" data-go="instant">💬 ' + esc(t('homeInstant')) + '</button>' +
+'<button class="entry" data-go="history">🕘 ' + esc(t('homeHistory')) + '<span class="sub">30 · 10</span></button>' +
 '<button class="entry gold" data-go="project">⛶ ' + esc(t('homeProject')) + '</button>' +
 '</div>' +
 '<label for="globalSearch">' + esc(t('searchAll')) + '</label>' +
@@ -622,6 +698,141 @@ if (state.songs.length) { /* keep form empty until user picks */ }
 else $('#demoSongBtn', main).click();
 }
 
+
+/* ---------- recent history + auto-saved versions (v1.1.0) ---------- */
+function historyIcon(type) {
+return { scripture: '📖', lyrics: '🎵', slides: '🖼', media: '🎬', canva: '🎨', import: '📁', service: '📋', pptx: '📊' }[type] || '🕘';
+}
+function historyTypeLabel(type) {
+var map = { scripture: 'typeScripture', lyrics: 'typeLyrics', slides: 'typeSlides', media: 'typeMedia',
+canva: 'typeCanva', import: 'typeImport', service: 'typeService', pptx: 'typePptx' };
+return t(map[type] || 'typeSlides');
+}
+function openHistoryEntry(entry, mode) {
+if (entry.type === 'service' && entry.service) {
+var svc = JSON.parse(JSON.stringify(entry.service));
+var existing = state.services.filter(function (x) { return x.id === svc.id; })[0];
+if (existing) { existing.name = svc.name; existing.items = svc.items; }
+else state.services.push(svc);
+state.currentServiceId = svc.id; save();
+if (mode === 'project' && svc.items.length && svc.items[0].deck) {
+setPreview(JSON.parse(JSON.stringify(svc.items[0].deck)), 0); takeLive(); openProjector(); return;
+}
+showView(state.mode === 'advanced' ? 'service' : 'history');
+if (state.mode !== 'advanced') toast(t('restored') + ': ' + svc.name);
+return;
+}
+if (entry.type === 'scripture' && !entry.deck && entry.ref) {
+showView('scripture');
+setTimeout(function () { var i = $('#refInput'); if (i) { i.value = entry.ref; lookupScripture(); if (mode === 'project') { takeLive(); openProjector(); } } }, 40);
+return;
+}
+var deck = entry.deck ? JSON.parse(JSON.stringify(entry.deck)) : null;
+if (!deck && entry.mediaId) {
+var meta = state.media.filter(function (m) { return m.id === entry.mediaId; })[0];
+if (meta && meta.kind !== 'pdf' && meta.kind !== 'audio') deck = deckFromMedia([meta], meta.name);
+}
+if (!deck) { showView('import'); return; }
+if (mode === 'service') { addDeckToService(deck); return; }
+if (entry.type === 'slides' || entry.type === 'pptx') {
+state.editorDeck = JSON.parse(JSON.stringify(deck)); save();
+if (mode === 'open') { showView('slides'); return; }
+}
+setPreview(deck, 0);
+if (mode === 'project') { takeLive(); openProjector(); }
+else showView(entry.type === 'scripture' ? 'scripture' : entry.type === 'lyrics' ? 'lyrics' : 'project');
+}
+function snapshotTitles(snap, kind) {
+if (kind === 'service') return (snap.data.items || []).map(function (it, i) { return (i + 1) + '. ' + it.title; }).join('\n');
+return (snap.data.slides || []).map(function (sl, i) {
+var txt = (sl.elements || []).filter(function (e) { return e.type === 'text'; }).map(function (e) { return e.text; }).join(' ');
+return (i + 1) + '. ' + (txt.split('\n')[0] || sl.special || '').slice(0, 40);
+}).join('\n');
+}
+function viewHistory(main) {
+ensureHistoryState();
+var histBytes = JSON.stringify(state.history).length + JSON.stringify(state.snapshots).length;
+main.appendChild(el(
+'<h1>🕘 ' + esc(t('historyTitle')) + '</h1>' +
+'<p class="muted">' + esc(t('historyHint')) + '</p>' +
+'<p class="muted small">' + esc(t('storageHistory')) + ' ' + (histBytes / 1024).toFixed(0) + ' KB</p>' +
+'<div class="row"><button class="btn danger" id="clearHistoryBtn">' + esc(t('clearHistory')) + '</button></div>' +
+'<div id="historyList" style="margin-top:14px"></div>' +
+'<div class="card"><h2>' + esc(t('snapshotsTitle')) + '</h2><p class="muted small">' + esc(t('snapshotsHint')) + '</p>' +
+'<h3>' + esc(t('serviceSnapshots')) + '</h3><div id="svcSnaps"></div>' +
+'<h3>' + esc(t('editorSnapshots')) + '</h3><div id="edSnaps"></div>' +
+'<div id="snapPreview"></div></div>' +
+'<div class="card">' + previewLiveHTML() + '</div>'));
+function renderHistory() {
+var box = $('#historyList', main);
+box.innerHTML = state.history.length ? state.history.map(function (e) {
+return '<div class="list-item"><span class="title" style="font-size:1.1em">' + historyIcon(e.type) + ' ' + esc(e.title) +
+' <span class="muted small">' + esc(historyTypeLabel(e.type)) + ' · ' + esc(fmtTime(e.time)) + '</span></span>' +
+'<button class="btn primary" data-hopen="' + e.id + '">' + esc(t('reopen')) + '</button>' +
+(e.type !== 'service' ? '<button class="btn" data-hsvc="' + e.id + '">' + esc(t('addToService')) + '</button>' : '') +
+'<button class="btn accent" data-hproj="' + e.id + '">⛶ ' + esc(t('projectNow')) + '</button>' +
+'<button class="btn danger" data-hdel="' + e.id + '" aria-label="' + esc(t('delete')) + '">✕</button></div>';
+}).join('') : '<p class="muted">' + esc(t('historyEmpty')) + '</p>';
+function byId(id) { return state.history.filter(function (x) { return x.id === id; })[0]; }
+$$('[data-hopen]', box).forEach(function (b) { b.onclick = function () { openHistoryEntry(byId(b.getAttribute('data-hopen')), 'open'); }; });
+$$('[data-hsvc]', box).forEach(function (b) { b.onclick = function () { openHistoryEntry(byId(b.getAttribute('data-hsvc')), 'service'); }; });
+$$('[data-hproj]', box).forEach(function (b) { b.onclick = function () { openHistoryEntry(byId(b.getAttribute('data-hproj')), 'project'); }; });
+$$('[data-hdel]', box).forEach(function (b) { b.onclick = function () {
+state.history = C.removeHistory(state.history, b.getAttribute('data-hdel')); save(); renderHistory();
+}; });
+}
+function renderSnaps() {
+[['service', '#svcSnaps', t('itemsCount')], ['editor', '#edSnaps', t('slidesCount')]].forEach(function (cfg) {
+var kind = cfg[0], box = $(cfg[1], main);
+var list = state.snapshots[kind];
+box.innerHTML = list.length ? list.map(function (snap) {
+return '<div class="list-item"><span class="title">' + esc(snap.title || '') +
+' <span class="muted small">' + esc(fmtTime(snap.time)) + ' · ' + snap.count + ' ' + esc(cfg[2]) + '</span></span>' +
+'<button class="btn" data-sprev="' + kind + ':' + snap.id + '">' + esc(t('snapshotPreview')) + '</button>' +
+'<button class="btn primary" data-srestore="' + kind + ':' + snap.id + '">' + esc(t('restore')) + '</button></div>';
+}).join('') : '<p class="muted">—</p>';
+});
+$$('[data-sprev]', main).forEach(function (b) { b.onclick = function () {
+var parts = b.getAttribute('data-sprev').split(':');
+var snap = state.snapshots[parts[0]].filter(function (x) { return x.id === parts[1]; })[0];
+$('#snapPreview', main).innerHTML = '<div class="notice" style="white-space:pre-wrap">' +
+esc(snap.title || '') + ' · ' + esc(fmtTime(snap.time)) + '\n' + esc(snapshotTitles(snap, parts[0])) + '</div>';
+}; });
+$$('[data-srestore]', main).forEach(function (b) { b.onclick = function () {
+if (!confirm(t('confirmRestore'))) return;
+var parts = b.getAttribute('data-srestore').split(':');
+var kind = parts[0];
+var current = kind === 'service'
+? state.services.filter(function (x) { return x.id === state.currentServiceId; })[0]
+: state.editorDeck;
+var result = C.restoreSnapshot(state.snapshots[kind], parts[1],
+current ? C.sanitizeForStorage(JSON.parse(JSON.stringify(current))) : null,
+function (data) {
+return { id: C.uid('snap'), time: Date.now(), title: data.name || data.title || '',
+count: kind === 'service' ? (data.items || []).length : (data.slides || []).length, data: data };
+});
+if (!result) return;
+state.snapshots[kind] = result.list;
+if (kind === 'service') {
+var svc = result.data;
+var existing = state.services.filter(function (x) { return x.id === svc.id; })[0];
+if (existing) { existing.name = svc.name; existing.items = svc.items; } else state.services.push(svc);
+state.currentServiceId = svc.id;
+} else {
+state.editorDeck = result.data;
+}
+save(); renderSnaps(); toast(t('restored'));
+}; });
+}
+$('#clearHistoryBtn', main).onclick = function () {
+if (!confirm(t('confirmClearHistory'))) return;
+state.history = []; save(); renderHistory();
+};
+bindPreviewLive(main);
+renderHistory();
+renderSnaps();
+}
+
 /* ---------- instant ---------- */
 function viewInstant(main) {
 main.appendChild(el(
@@ -665,7 +876,7 @@ if (kind === 'unknown') { toast(t('unsupported') + ': ' + f.name); continue; }
 if (f.size > 200 * 1024 * 1024 && !confirm(t('largeFile') + '\n' + f.name)) continue;
 if (kind === 'txt') {
 var songs = C.parseSongTxt(await f.text(), f.name.replace(/\.txt$/i, ''));
-songs.forEach(function (s) { state.songs.push(Object.assign({ chords: '', fav: false }, s)); });
+songs.forEach(function (s) { state.songs.push(Object.assign({ chords: '', fav: false }, s)); recordHistory('import', f.name, buildLyricDeck(Object.assign({ chords: '' }, s), 4)); });
 toast(t('done') + ': ' + f.name);
 continue;
 }
@@ -674,6 +885,7 @@ await mediaPut(id, f);
 var meta = { id: id, name: f.name, kind: kind, size: f.size, fav: false, created: Date.now() };
 state.media.unshift(meta);
 added.push(meta);
+recordHistory('import', f.name, kind === 'pdf' || kind === 'audio' ? null : deckFromMedia([meta], f.name), { mediaId: id });
 if (kind === 'pdf') await openPdfPicker(meta, main);
 }
 save();
@@ -1176,7 +1388,7 @@ state.editorDeck = { title: 'Slides', aspect: '16:9', slides: [C.makeSlide('titl
 return state.editorDeck;
 }
 function edSlide() { return ensureEditorDeck().slides[edIdx]; }
-function edPush() { edHistory.push(ensureEditorDeck()); save(); }
+function edPush() { edHistory.push(ensureEditorDeck()); save(); snapshotEditor(); }
 function viewSlides(main) {
 var deck = ensureEditorDeck();
 if (edIdx >= deck.slides.length) edIdx = Math.max(0, deck.slides.length - 1);
@@ -1416,8 +1628,8 @@ $$('[data-tpl]', main).forEach(function (b) { b.onclick = function () {
 deck.slides.splice(edIdx + 1, 0, C.makeSlide(b.getAttribute('data-tpl')));
 edIdx++; edSel = null; edPush(); renderEditor();
 }; });
-$('#deckTitle', main).addEventListener('change', function (e) { deck.title = e.target.value; save(); });
-$('#deckAspect', main).onchange = function (e) { deck.aspect = e.target.value; save(); renderEditor(); };
+$('#deckTitle', main).addEventListener('change', function (e) { deck.title = e.target.value; save(); snapshotEditor(); });
+$('#deckAspect', main).onchange = function (e) { deck.aspect = e.target.value; save(); snapshotEditor(); renderEditor(); };
 $('#edDup', main).onclick = function () { deck.slides.splice(edIdx + 1, 0, C.duplicateSlide(edSlide())); edIdx++; edPush(); renderEditor(); };
 $('#edDel', main).onclick = function () {
 if (deck.slides.length <= 1) return;
@@ -1866,7 +2078,9 @@ svc.items.push({
 id: C.uid('item'), type: deck.kind || 'slides', title: deck.title || 'Item',
 deck: JSON.parse(JSON.stringify(deck)), note: '', chords: deck.chords || '', autoAdvance: 0
 });
-save(); toast(t('done') + ' → ' + svc.name);
+save(); snapshotService();
+recordHistory('service', svc.name, null, { serviceId: svc.id, service: svc });
+toast(t('done') + ' → ' + svc.name);
 }
 function viewService(main) {
 var svc = currentService();
@@ -1904,14 +2118,15 @@ var deck = JSON.parse(JSON.stringify(item.deck));
 deck.chords = item.chords || deck.chords || '';
 if (item.autoAdvance) deck.slides.forEach(function (s) { s.autoAdvance = item.autoAdvance; });
 setPreview(deck, 0);
+recordHistory('service', svc.name, null, { serviceId: svc.id, service: svc });
 }; });
-$$('[data-sup]', main).forEach(function (b) { b.onclick = function () { var i = +b.getAttribute('data-sup'); if (i > 0) { svc.items = C.moveItem(svc.items, i, i - 1); save(); renderItems(); } }; });
-$$('[data-sdown]', main).forEach(function (b) { b.onclick = function () { var i = +b.getAttribute('data-sdown'); if (i < svc.items.length - 1) { svc.items = C.moveItem(svc.items, i, i + 1); save(); renderItems(); } }; });
+$$('[data-sup]', main).forEach(function (b) { b.onclick = function () { var i = +b.getAttribute('data-sup'); if (i > 0) { svc.items = C.moveItem(svc.items, i, i - 1); save(); snapshotService(); renderItems(); } }; });
+$$('[data-sdown]', main).forEach(function (b) { b.onclick = function () { var i = +b.getAttribute('data-sdown'); if (i < svc.items.length - 1) { svc.items = C.moveItem(svc.items, i, i + 1); save(); snapshotService(); renderItems(); } }; });
 $$('[data-sdup]', main).forEach(function (b) { b.onclick = function () {
 var copy = JSON.parse(JSON.stringify(svc.items[+b.getAttribute('data-sdup')]));
-copy.id = C.uid('item'); svc.items.push(copy); save(); renderItems();
+copy.id = C.uid('item'); svc.items.push(copy); save(); snapshotService(); renderItems();
 }; });
-$$('[data-sdel]', main).forEach(function (b) { b.onclick = function () { svc.items.splice(+b.getAttribute('data-sdel'), 1); save(); renderItems(); }; });
+$$('[data-sdel]', main).forEach(function (b) { b.onclick = function () { svc.items.splice(+b.getAttribute('data-sdel'), 1); save(); snapshotService(); renderItems(); }; });
 $$('[data-snote]', main).forEach(function (n) { n.addEventListener('change', function () { svc.items[+n.getAttribute('data-snote')].note = n.value; save(); }); });
 $$('[data-schords]', main).forEach(function (n) { n.addEventListener('change', function () { svc.items[+n.getAttribute('data-schords')].chords = n.value; save(); }); });
 $$('[data-sauto]', main).forEach(function (n) { n.addEventListener('change', function () { svc.items[+n.getAttribute('data-sauto')].autoAdvance = +n.value || 0; save(); }); });
@@ -1921,7 +2136,7 @@ $('#newSvcBtn', main).onclick = function () {
 var s = { id: C.uid('svc'), name: t('newService') + ' ' + (state.services.length + 1), items: [] };
 state.services.push(s); state.currentServiceId = s.id; save(); showView('service');
 };
-$('#svcName', main).addEventListener('change', function (e) { svc.name = e.target.value; save(); });
+$('#svcName', main).addEventListener('change', function (e) { svc.name = e.target.value; save(); snapshotService(); });
 $('#addCurrentBtn', main).onclick = function () { addDeckToService(previewDeck); renderItems(); };
 function addSpecial(kind, seconds) {
 var deck = emptyDeck(kind);
@@ -2186,7 +2401,7 @@ var keepAi = state.aiSlots, keepCloud = state.cloud;
 state = Object.assign(JSON.parse(JSON.stringify(DEFAULTS)), incoming);
 state.aiSlots = keepAi; state.cloud = keepCloud;
 }
-save(); applySettings(); showView(currentView);
+ensureHistoryState(); save(); applySettings(); showView(currentView);
 }
 function viewData(main) {
 main.appendChild(el(
@@ -2557,7 +2772,7 @@ slide.elements[0].text = page[0].n + ' ' + page[0].text;
 slide.elements[1].text = '詩篇 23 · 和合本（1919）';
 return slide;
 });
-setPreview(demoDeck, 0);
+suppressHistory = true; setPreview(demoDeck, 0); suppressHistory = false;
 var params = new URLSearchParams(location.search);
 var langParam = params.get('lang');
 if (['zh-Hant','zh-Hans','en'].indexOf(langParam) >= 0 && langParam !== state.lang) { state.lang = langParam; save(); applySettings(); }
@@ -2565,6 +2780,19 @@ var demo = params.get('demo');
 if (demo === 'slides') showView('slides');
 else if (demo === 'scripture') showView('scripture');
 else if (demo === 'import') showView('import');
+else if (demo === 'history') {
+if (!state.history.length) { /* demo seed, in-memory only, never saved */
+var demoDeck2 = JSON.parse(JSON.stringify(demoDeck));
+state.history = [
+{ id: 'demo1', type: 'scripture', title: '約翰福音 3:16', ref: '約翰福音 3:16', time: Date.now() - 3600000, deck: demoDeck2 },
+{ id: 'demo2', type: 'lyrics', title: 'Amazing Grace', time: Date.now() - 86400000, deck: demoDeck2 },
+{ id: 'demo3', type: 'service', title: '主日崇拜', time: Date.now() - 172800000, service: { id: 'demo-svc', name: '主日崇拜', items: [{ id: 'i1', type: 'scripture', title: '詩篇 23', deck: demoDeck2 }] } }
+];
+state.snapshots.service = [{ id: 'demo-s1', time: Date.now() - 3600000, title: '主日崇拜', count: 3, data: state.history[2].service }];
+state.snapshots.editor = [{ id: 'demo-s2', time: Date.now() - 7200000, title: 'Slides', count: 3, data: state.editorDeck }];
+}
+showView('history');
+}
 else if (demo === 'project') { showView('project'); }
 else showView('home');
 if (demo === 'projector') { showView('project'); openProjector(); }

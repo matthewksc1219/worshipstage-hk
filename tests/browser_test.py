@@ -57,6 +57,8 @@ for name, size in SIZES:
 for name, size, query in [("ipad-landscape-slides", "1180,820", "?demo=slides"),
                           ("ipad-portrait-scripture", "820,1180", "?demo=scripture"),
                           ("ipad-landscape-import", "1180,820", "?demo=import"),
+                          ("ipad-landscape-history", "1180,820", "?demo=history"),
+                          ("ipad-portrait-history", "820,1180", "?demo=history"),
                           ("ipad-landscape-projector", "1180,820", "?demo=projector"),
                           ("projector-1920x1080", "1920,1080", "?demo=projector"),
                           ("projector-4x3", "1024,768", "?demo=projector"),
@@ -69,6 +71,9 @@ for name, size, query in [("ipad-landscape-slides", "1180,820", "?demo=slides"),
 res = run_chrome(["--dump-dom", BASE + "?demo=scripture&autotest=1"])
 ok("經文庫" in res.stdout, "verse library visible on scripture page")
 ok("下載範本" in res.stdout or "01-經文快速貼上範本" in res.stdout, "template download buttons visible")
+res = run_chrome(["--dump-dom", BASE + "?demo=history&autotest=1"])
+ok("最近記錄" in res.stdout and "自動儲存版本" in res.stdout, "history centre + snapshots visible")
+ok("之前幾次記錄" in res.stdout or "最近記錄" in res.stdout, "history entry visible")
 
 server.shutdown()
 failed = [n for c, n in checks if not c]

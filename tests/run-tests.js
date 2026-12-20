@@ -167,6 +167,32 @@ ok(C.parseCanvaUrl('javascript:alert(1)') === null, 'canva reject javascript sch
 ok(C.parseCanvaUrl('https://www.canva.com/design/DAGabc123XYZ') === null, 'canva reject missing view segment');
 ok(C.parseCanvaUrl('') === null, 'canva reject empty');
 
+
+/* usage history + snapshots (v1.1.0) */
+let hist = [];
+for (let i = 0; i < 35; i++) hist = C.addHistory(hist, { id: 'h' + i, type: 'scripture', title: '經文' + i, ref: 'r' + i, time: i }, 30);
+ok(hist.length === 30 && hist[0].title === '經文34' && hist[29].title === '經文5', 'history capped at 30, newest first');
+hist = C.addHistory(hist, { id: 'h-new', type: 'scripture', title: '經文10', ref: 'r10', time: 999 }, 30);
+ok(hist.length === 30 && hist[0].id === 'h-new' && hist.filter(e => e.ref === 'r10').length === 1, 'history dedupe moves repeat to top');
+hist = C.removeHistory(hist, 'h-new');
+ok(hist.length === 29 && !hist.some(e => e.id === 'h-new'), 'history delete one item');
+ok([].length === 0 && C.removeHistory(hist, 'nope').length === 29, 'history clear/remove unknown safe');
+const sanitized = C.sanitizeForStorage({ slides: [{ elements: [{ type: 'image', mediaId: 'm1', src: 'data:image/png;base64,' + 'A'.repeat(5000) }] }] });
+ok(!('src' in sanitized.slides[0].elements[0]) && sanitized.slides[0].elements[0].mediaId === 'm1', 'snapshot strips bulky data URL, keeps media reference');
+let snaps = [];
+for (let i = 0; i < 12; i++) snaps = C.pushSnapshot(snaps, { id: 's' + i, time: i, title: 'v' + i, count: i, data: { name: 'svc', items: [{ title: 'item' + i }] } }, 10);
+ok(snaps.length === 10 && snaps[0].id === 's11', 'snapshots capped at 10');
+snaps = C.pushSnapshot(snaps, { id: 's-dup', time: 99, title: 'v11 again', count: 11, data: { name: 'svc', items: [{ title: 'item11' }] } }, 10);
+ok(snaps.length === 10 && snaps[0].id === 's-dup' && snaps.filter(x => x.data.items[0].title === 'item11').length === 1, 'snapshot dedupe identical data');
+const current = { name: 'svc', items: [{ title: 'current-work' }] };
+const restored = C.restoreSnapshot(snaps, 's5', current, data => ({ id: 'backup', time: 100, title: data.name, count: data.items.length, data }));
+ok(restored && restored.data.items[0].title === 'item5', 'snapshot restore returns chosen version');
+ok(restored.list[0].id === 'backup' && restored.list[0].data.items[0].title === 'current-work', 'restore backs up current version first');
+ok(restored.list.length === 10, 'snapshot list still capped after backup');
+ok(C.restoreSnapshot(snaps, 'missing', current, d => ({ id: 'x', data: d })) === null, 'restore unknown snapshot returns null');
+const backAgain = C.restoreSnapshot(restored.list, 'backup', restored.data, data => ({ id: 'backup2', time: 101, title: data.name, count: 1, data }));
+ok(backAgain && backAgain.data.items[0].title === 'current-work', 'can restore back to pre-restore backup');
+
 /* PowerPoint / Keynote parsing with bundled JSZip + fixtures */
 const JSZip = require('../vendor/jszip.min.js');
 (async function () {
@@ -199,7 +225,7 @@ eq(C.keynoteClassify(Object.keys(keyPdf.files)).type, 'preview-pdf', 'keynote pr
 const keyCover = await JSZip.loadAsync(fs.readFileSync(path.join(__dirname, 'fixtures', 'test-cover.key')));
 eq(C.keynoteClassify(Object.keys(keyCover.files)).type, 'cover-only', 'keynote cover-only branch');
 eq(C.keynoteClassify(['Index/Document.iwa']).type, 'none', 'keynote no preview branch');
-ok(Object.keys(I18N['zh-Hant']).length === 317, 'i18n 317 keys after canva/pptx');
+ok(Object.keys(I18N['zh-Hant']).length === 345, 'i18n 345 keys after history');
 } catch (e) {
 fail++; console.log('  FAIL - pptx/keynote async tests: ' + e.message);
 }

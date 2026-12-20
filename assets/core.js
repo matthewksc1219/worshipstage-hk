@@ -675,6 +675,59 @@ if (!m) return null;
 var embed = 'https://www.canva.com/design/' + m[1] + (m[2] ? '/' + m[2] : '') + '/view?embed';
 return { id: m[1], token: m[2] || '', mode: m[3], embedUrl: embed };
 }
+/* ---------- usage history + auto snapshots (v1.1.0) ---------- */
+function historyKey(entry) {
+if (!entry) return '';
+if (entry.key) return String(entry.key);
+return [entry.type || '', entry.title || '', entry.ref || '', entry.canvaUrl || '', entry.mediaId || ''].join('|');
+}
+function addHistory(list, entry, cap) {
+cap = cap || 30;
+var key = historyKey(entry);
+var out = (list || []).filter(function (e) { return historyKey(e) !== key; });
+out.unshift(entry);
+return out.slice(0, cap);
+}
+function removeHistory(list, id) {
+return (list || []).filter(function (e) { return e.id !== id; });
+}
+/* Strip bulky inline data (e.g. data: image URLs) before storing a deck in
+history/snapshots; media files stay in IndexedDB, only references are kept. */
+function sanitizeForStorage(value) {
+if (Array.isArray(value)) return value.map(sanitizeForStorage);
+if (value && typeof value === 'object') {
+var out = {};
+Object.keys(value).forEach(function (k) {
+var v = value[k];
+if (typeof v === 'string' && v.indexOf('data:') === 0 && v.length > 2048) return;
+out[k] = sanitizeForStorage(v);
+});
+return out;
+}
+return value;
+}
+function snapshotSignature(data) {
+try { return JSON.stringify(data); } catch (e) { return ''; }
+}
+function pushSnapshot(list, snap, cap) {
+cap = cap || 10;
+var sig = snapshotSignature(snap && snap.data);
+var out = (list || []).filter(function (s) { return snapshotSignature(s.data) !== sig; });
+out.unshift(snap);
+return out.slice(0, cap);
+}
+/* Restore snapshot `id`: current data is first pushed as a backup snapshot
+(so nothing is lost), then the chosen snapshot's data is returned. */
+function restoreSnapshot(list, id, currentData, makeBackup) {
+var target = (list || []).filter(function (s) { return s.id === id; })[0];
+if (!target) return null;
+var next = list.slice();
+if (currentData && snapshotSignature(currentData) !== snapshotSignature(target.data)) {
+next = pushSnapshot(next, makeBackup(currentData), 10);
+}
+return { data: JSON.parse(JSON.stringify(target.data)), list: next, restored: target };
+}
+
 return {
 BOOKS: BOOKS, findBook: findBook, parseReference: parseReference,
 paginateVerses: paginateVerses, paginateLyrics: paginateLyrics,
@@ -689,6 +742,8 @@ mediaKind: mediaKind, parseSubtitles: parseSubtitles, subtitleAt: subtitleAt,
 parsePageRange: parsePageRange, clampTrim: clampTrim,
 parseVerseTemplates: parseVerseTemplates, parseCsvRows: parseCsvRows,
 findDuplicates: findDuplicates, detectReferenceInText: detectReferenceInText,
-aspectRatio: aspectRatio, outputRect: outputRect, safeScale: safeScale, parseCanvaUrl: parseCanvaUrl, parseRels: parseRels, resolvePart: resolvePart, parsePptxPresentation: parsePptxPresentation, parsePptxSlide: parsePptxSlide, parsePptxNotes: parsePptxNotes, keynoteClassify: keynoteClassify
+aspectRatio: aspectRatio, outputRect: outputRect, safeScale: safeScale, parseCanvaUrl: parseCanvaUrl, parseRels: parseRels, resolvePart: resolvePart, parsePptxPresentation: parsePptxPresentation, parsePptxSlide: parsePptxSlide, parsePptxNotes: parsePptxNotes, keynoteClassify: keynoteClassify,
+historyKey: historyKey, addHistory: addHistory, removeHistory: removeHistory,
+sanitizeForStorage: sanitizeForStorage, pushSnapshot: pushSnapshot, restoreSnapshot: restoreSnapshot
 };
 });

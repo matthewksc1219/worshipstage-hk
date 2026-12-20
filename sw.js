@@ -1,5 +1,5 @@
 /* WorshipStage HK service worker — offline app shell. User media/data stay in IndexedDB/localStorage. */
-var CACHE = 'worshipstage-hk-v1.0.1';
+var CACHE = 'worshipstage-hk-v1.1.0';
 var ASSETS = [
 '.', 'index.html', 'stage.html', 'manifest.webmanifest', 'version.json',
 'assets/style.css', 'assets/core.js', 'assets/i18n.js', 'assets/bible-data.js',
