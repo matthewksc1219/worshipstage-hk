@@ -2,13 +2,13 @@
 Bible book files (bible/CUV|WEB/*.js) are runtime-cached on first use per book,
 deliberately NOT precached, so install and first screen stay light. The bible
 cache survives app version updates. */
-var CACHE = 'worshipstage-hk-v1.2.0';
+var CACHE = 'worshipstage-hk-v1.3.0';
 var BIBLE_CACHE = 'worshipstage-hk-bible-v1';
 var ASSETS = [
-'.', 'index.html', 'stage.html', 'manifest.webmanifest', 'version.json',
+'.', 'index.html', 'stage.html', 'lower.html', 'manifest.webmanifest', 'version.json',
 'assets/style.css', 'assets/core.js', 'assets/i18n.js', 'assets/bible-data.js',
 'assets/cloud.js', 'assets/app.js',
-'vendor/pdf.min.js', 'vendor/pdf.worker.min.js', 'vendor/jszip.min.js',
+'vendor/pdf.min.js', 'vendor/pdf.worker.min.js', 'vendor/jszip.min.js', 'vendor/qrcode.js',
 'icon.svg', 'icon-192.png', 'icon-512.png', 'icon-180.png', 'favicon-32.png'
 ];
 self.addEventListener('install', function (e) {

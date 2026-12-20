@@ -169,3 +169,20 @@ select.lang{padding:8px 4px}
 /* v1.2.0 scripture pickers stay compact on iPad portrait */
 .row .grow:has(> select#bookSelect),.row .grow:has(> select#chapterSelect),
 .row .grow:has(> select#verseFromSelect),.row .grow:has(> select#verseToSelect){flex:1 1 140px}
+
+/* v1.3.0 annotation overlay + blackout + remote */
+#blackoutOverlay{position:absolute;inset:0;z-index:34;display:none;align-items:center;justify-content:center}
+#annotCanvas{position:absolute;z-index:36;pointer-events:none;touch-action:none}
+#annotBar{position:absolute;top:calc(10px + var(--safe-t));left:50%;transform:translateX(-50%);z-index:45;
+display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:center;max-width:96vw;
+background:rgba(11,46,42,.82);border:1px solid rgba(245,197,66,.55);border-radius:999px;padding:6px 10px;
+opacity:.35;transition:opacity .2s}
+#annotBar:hover,#annotBar:focus-within{opacity:1}
+#annotBar button{min-height:48px;min-width:48px;padding:8px 11px;font-size:.95em;border-radius:999px;border:1.5px solid rgba(255,255,255,.35);
+background:rgba(255,255,255,.08);color:#fff;font-weight:700;cursor:pointer}
+#annotBar button[aria-pressed="true"]{outline:3px solid var(--gold-line);outline-offset:1px}
+#annotBar button[data-annot-color]{width:44px;min-width:44px;padding:0;border-radius:50%}
+#annotBar select{width:auto;min-height:48px;padding:6px 10px;border-radius:999px}
+#remoteRoot{max-width:760px;margin:0 auto;padding:18px 16px calc(28px + var(--safe-b))}
+.remote-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:14px 0}
+.remote-big{min-height:96px;font-size:1.35em;border-radius:20px}

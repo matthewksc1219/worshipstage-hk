@@ -38,6 +38,21 @@
 <div class="screen" id="projectorScreen"></div>
 <button class="zone left" id="zonePrev" aria-label="previous"></button>
 <button class="zone right" id="zoneNext" aria-label="next"></button>
+<div id="blackoutOverlay" aria-hidden="true"></div>
+<canvas id="annotCanvas" aria-label="annotation"></canvas>
+<div id="annotBar" role="toolbar" aria-label="annotation tools">
+<button id="annotToggle" aria-pressed="false">✏️ 標註</button>
+<button data-annot-color="#f5c542" aria-pressed="true" aria-label="gold" style="background:#f5c542"></button>
+<button data-annot-color="#ef4444" aria-pressed="false" aria-label="red" style="background:#ef4444"></button>
+<button data-annot-color="#ffffff" aria-pressed="false" aria-label="white" style="background:#ffffff"></button>
+<button data-annot-color="#22d3ee" aria-pressed="false" aria-label="cyan" style="background:#22d3ee"></button>
+<select id="annotWidth" aria-label="thickness">
+<option value="3">細</option><option value="5" selected>中</option><option value="9">粗</option><option value="14">特粗</option>
+</select>
+<button id="annotUndo">↩ 復原一筆</button>
+<button id="annotClear">🧹 清除標註</button>
+<button id="annotExit" aria-label="exit projection">✕</button>
+</div>
 <div class="progress" id="projectorProgress"></div>
 </div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
@@ -48,6 +63,7 @@
 <script src="assets/bible-data.js"></script>
 <script src="assets/cloud.js"></script>
 <script src="vendor/jszip.min.js"></script>
+<script src="vendor/qrcode.js"></script>
 <script src="assets/app.js"></script>
 </body>
 </html>

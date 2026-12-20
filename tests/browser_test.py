@@ -66,7 +66,12 @@ for name, size, query in [("ipad-landscape-slides", "1180,820", "?demo=slides"),
                           ("ipad-portrait-lyrics", "820,1180", "?demo=lyrics"),
                           ("ipad-landscape-lyrics", "1180,820", "?demo=lyrics"),
                           ("ipad-portrait-announce", "820,1180", "?demo=announce"),
-                          ("ipad-landscape-announce", "1180,820", "?demo=announce")]:
+                          ("ipad-landscape-announce", "1180,820", "?demo=announce"),
+                          ("ipad-landscape-stage", "1180,820", "?demo=stage"),
+                          ("ipad-portrait-stage", "820,1180", "?demo=stage"),
+                          ("ipad-landscape-service", "1180,820", "?demo=service"),
+                          ("iphone-remote", "390,844", "?demo=remote"),
+                          ("ipad-landscape-annot", "1180,820", "?demo=annot")]:
     out = SHOTS / f"{name}.png"
     run_chrome([f"--window-size={size}", f"--screenshot={out}", BASE + query])
     ok(out.exists() and out.stat().st_size > 5000,
@@ -86,6 +91,30 @@ ok("宣佈輪播" in res.stdout and "倒數到開場時間" in res.stdout, "caro
 res = run_chrome(["--dump-dom", BASE + "?demo=history&autotest=1"])
 ok("最近記錄" in res.stdout and "自動儲存版本" in res.stdout, "history centre + snapshots visible")
 ok("之前幾次記錄" in res.stdout or "最近記錄" in res.stdout, "history entry visible")
+
+res = run_chrome(["--dump-dom", BASE + "?demo=stage&autotest=1"])
+ok("手機遙控" in res.stdout and "直播下三分一" in res.stdout and "舞台屏版面" in res.stdout,
+   "stage view remote/lower-third/layout cards visible")
+ok("即時訊息俾台上" in res.stdout, "stage instant message visible")
+res = run_chrome(["--dump-dom", BASE + "?demo=import&autotest=1"])
+ok("匯入其他平台歌庫" in res.stdout and "OpenLyrics" in res.stdout,
+   "platform import card visible")
+res = run_chrome(["--dump-dom", BASE + "?demo=service&autotest=1"])
+ok("動作巨集" in res.stdout or "程序清單" in res.stdout, "service macro entry visible")
+res = run_chrome(["--dump-dom", BASE + "?demo=remote"])
+ok("遙控模式" in res.stdout and "上一頁" in res.stdout and "黑屏" in res.stdout,
+   "remote mode big buttons visible")
+for name, size, page in [("stage-window", "1280,720", "stage.html"),
+                         ("lower-third-window", "1280,720", "lower.html")]:
+    out = SHOTS / f"{name}.png"
+    run_chrome([f"--window-size={size}", f"--screenshot={out}",
+                BASE.replace("index.html", page)])
+    ok(out.exists() and out.stat().st_size > 3000,
+       f"{name} screenshot ({out.stat().st_size if out.exists() else 0} bytes)")
+res = run_chrome(["--dump-dom", BASE.replace("index.html", "lower.html")])
+ok("下三分一" in res.stdout and "OBS" in res.stdout, "lower third page honest OBS note")
+res = run_chrome(["--dump-dom", BASE.replace("index.html", "stage.html")])
+ok("目前 CURRENT" in res.stdout and "倒數 COUNTDOWN" in res.stdout, "stage window blocks render")
 
 server.shutdown()
 failed = [n for c, n in checks if not c]

@@ -268,6 +268,141 @@ eq(C.countdownTarget('bad'), 0, 'countdown invalid time');
 eq(C.formatHMS(3661), '1:01:01', 'format HMS');
 eq(C.formatHMS(65), '1:05', 'format HMS under hour');
 
+
+/* v1.3.0: remote pairing codec (compact SDP, LAN host candidates only) */
+const QR = require('../vendor/qrcode.js');
+const offerSdp = ['v=0', 'o=- 1 2 IN IP4 127.0.0.1', 's=-', 't=0 0', 'a=group:BUNDLE 0',
+'m=application 9 UDP/DTLS/SCTP webrtc-datachannel', 'c=IN IP4 0.0.0.0',
+'a=ice-ufrag:AbC1', 'a=ice-pwd:abcdefghijklmnopqrstuv',
+'a=fingerprint:sha-256 ' + Array.from({ length: 32 }, (_, i) => i.toString(16).padStart(2, '0').toUpperCase()).join(':'),
+'a=setup:actpass', 'a=mid:0', 'a=sctp-port:5000',
+'a=candidate:1 1 udp 2113937151 abc123.local 54321 typ host generation 0 network-id 1',
+'a=candidate:2 1 udp 2113937151 192.168.1.5 54322 typ host generation 0',
+'a=end-of-candidates'].join('\r\n');
+const pairCode = C.encodePairingCode(offerSdp, 'offer');
+ok(pairCode.indexOf('WS1.') === 0 && pairCode.length < 260, 'pairing code compact (' + pairCode.length + ' chars)');
+const pairDec = C.decodePairingCode(pairCode);
+ok(pairDec && pairDec.type === 'offer', 'pairing decode offer type');
+ok(pairDec.sdp.indexOf('a=ice-ufrag:AbC1') >= 0 && pairDec.sdp.indexOf('a=ice-pwd:abcdefghijklmnopqrstuv') >= 0,
+'pairing keeps ice credentials');
+ok(pairDec.sdp.indexOf('a=fingerprint:sha-256 00:01:02:03') >= 0 &&
+pairDec.sdp.indexOf(':1E:1F') >= 0, 'pairing fingerprint round trip');
+ok(pairDec.sdp.indexOf('abc123.local 54321 typ host') >= 0 &&
+pairDec.sdp.indexOf('192.168.1.5 54322 typ host') >= 0, 'pairing keeps host candidates');
+const pairUrl = C.decodePairingCode('https://example.github.io/worshipstage-hk/?remote=' + encodeURIComponent(pairCode));
+ok(pairUrl && pairUrl.type === 'offer', 'pairing code accepted inside URL');
+eq(C.decodePairingCode('not-a-code'), null, 'pairing rejects garbage');
+eq(C.decodePairingCode('WS1.@@@'), null, 'pairing rejects corrupt payload');
+const answerDec = C.decodePairingCode(C.encodePairingCode(offerSdp.replace('actpass', 'active'), 'answer'));
+ok(answerDec.type === 'answer' && answerDec.sdp.indexOf('a=setup:active') >= 0, 'pairing answer setup preserved');
+const qr = QR.makeQr('https://example.github.io/worshipstage-hk/?remote=' + pairCode);
+ok(qr.getModuleCount() >= 41 && qr.getModuleCount() <= 97, 'local QR encoder modules ' + qr.getModuleCount());
+let qrDark = 0;
+for (let r2 = 0; r2 < qr.getModuleCount(); r2++) for (let c2 = 0; c2 < qr.getModuleCount(); c2++) if (qr.isDark(r2, c2)) qrDark++;
+ok(qrDark > 400, 'QR matrix has dark modules (' + qrDark + ')');
+ok(qr.isDark(0, 0) && qr.isDark(0, 6) && !qr.isDark(0, 7), 'QR finder pattern corners');
+const remoteState = C.buildRemoteState('歌', ['第一頁', '第二頁'], [{ section: '副歌', page: 1 }], 0, '', 'black');
+eq([remoteState.current, remoteState.next, remoteState.sections[0].page, remoteState.blackout],
+['第一頁', '第二頁', 1, 'black'], 'remote state payload');
+
+/* v1.3.0: lower third + stage layout + countdown alert */
+eq(C.lowerThirdLines('第一行\n第二行\n第三行', 2), ['第一行', '第二行'], 'lower third line cap');
+eq(C.lowerThirdLines('black', 2), [], 'lower third hides special slides');
+const layout = C.normalizeStageLayout({ order: ['next', 'next', 'bogus', 'current'], show: { chords: false }, yellowSec: 60, redSec: 90 });
+eq(layout.order.slice(0, 2), ['next', 'current'], 'stage layout order dedupe');
+ok(layout.order.length === C.STAGE_BLOCKS.length && layout.show.chords === false, 'stage layout fills missing blocks');
+eq(layout.redSec, 60, 'stage layout red clamped to yellow');
+eq(C.normalizeStageLayout(null).yellowSec, 120, 'stage layout defaults');
+eq([C.countdownAlertLevel(200, 120, 30), C.countdownAlertLevel(60, 120, 30),
+C.countdownAlertLevel(10, 120, 30), C.countdownAlertLevel(0, 120, 30)],
+['normal', 'yellow', 'red', 'over'], 'countdown alert levels');
+
+/* v1.3.0: OpenLyrics import */
+const openlyrics = '<?xml version="1.0"?><song xmlns="http://openlyrics.info/namespace/2009/song" version="0.8">' +
+'<properties><titles><title>Amazing Grace</title></titles><authors><author>John Newton</author></authors>' +
+'<ccliNo>22025</ccliNo><copyright>Public Domain</copyright><key>G</key><tempo type="bpm">72</tempo>' +
+'<themes><theme>敬拜</theme></themes><verseOrder>v1 c v2</verseOrder></properties>' +
+'<lyrics><verse name="v1"><lines><chord name="G"/>Amazing grace<br/>how sweet &amp; kind</lines></verse>' +
+'<verse name="c"><lines>Chorus line</lines></verse>' +
+'<verse name="v2"><lines>Second verse</lines></verse></lyrics></song>';
+const olResult = C.parseOpenLyrics(openlyrics);
+eq(olResult.report.ok, 1, 'openlyrics one song');
+eq([olResult.songs[0].title, olResult.songs[0].author, olResult.songs[0].ccli, olResult.songs[0].key, olResult.songs[0].bpm],
+['Amazing Grace', 'John Newton', '22025', 'G', '72'], 'openlyrics metadata');
+ok(olResult.songs[0].text.indexOf('[主歌 1]\n[G]Amazing grace\nhow sweet & kind') === 0,
+'openlyrics verse + inline chord + entity');
+ok(olResult.songs[0].text.indexOf('[副歌]\nChorus line') > 0 &&
+olResult.songs[0].text.indexOf('[主歌 2]') > olResult.songs[0].text.indexOf('[副歌]'),
+'openlyrics verseOrder honoured');
+eq(olResult.songs[0].chords, 'G', 'openlyrics chords collected');
+eq(C.openLyricsSectionLabel('b2'), '橋段 2', 'openlyrics section label bridge');
+eq(C.parseOpenLyrics('<html></html>').report.ok, 0, 'openlyrics rejects non-song xml');
+
+/* v1.3.0: ProPresenter .pro6 XML + .pro protobuf best effort */
+const rtfFixture = '{\\rtf1\\ansi{\\fonttbl{\\f0 Helvetica;}}\\f0\\fs48 Amazing grace\\par how sweet}';
+eq(C.rtfToText(rtfFixture), 'Amazing grace\nhow sweet', 'rtf to text strips font table');
+const pro6Fixture = '<RVPresentationDocument CCLISongTitle="Test Song" CCLISongNumber="123" CCLIArtistCredits="Au">' +
+'<slides><RVDisplaySlide label="Verse 1"><cues><RVTextElement>' +
+'<NSString rvXMLIvarName="RTFData">' + Buffer.from(rtfFixture).toString('base64') + '</NSString>' +
+'</RVTextElement></cues></RVDisplaySlide>' +
+'<RVDisplaySlide label="Media only"><cues></cues></RVDisplaySlide></slides></RVPresentationDocument>';
+const pro6 = C.parseProPresenter(pro6Fixture, 'fallback');
+eq([pro6.title, pro6.ccli, pro6.author, pro6.slides.length], ['Test Song', '123', 'Au', 1], 'pro6 metadata + slides');
+eq(pro6.slides[0].text, 'Amazing grace\nhow sweet', 'pro6 RTF text extracted');
+eq(pro6.report.skipped, ['Media only'], 'pro6 empty slide reported skipped');
+function protoField(num, str) {
+const b = Buffer.from(str, 'utf8');
+return Buffer.concat([Buffer.from([(num << 3) | 2, b.length]), b]);
+}
+const protoInner = Buffer.concat([
+protoField(2, 'Amazing grace how sweet the sound'),
+protoField(2, 'Second lyric line here'),
+protoField(3, '550e8400-e29b-41d4-a716-446655440000'),
+protoField(4, 'Helvetica-Bold')]);
+const protoOuter = Buffer.concat([Buffer.from([(1 << 3) | 2, protoInner.length]), protoInner]);
+const proBin = C.parseProPresenter(new Uint8Array(protoOuter), 'My Song');
+eq(proBin.report.format, 'pro-protobuf', 'pro protobuf format detected');
+ok(proBin.slides.length === 1 && proBin.slides[0].text.indexOf('Amazing grace') === 0,
+'pro protobuf lyric text extracted');
+ok(proBin.slides[0].text.indexOf('550e8400') < 0 && proBin.slides[0].text.indexOf('Helvetica') < 0,
+'pro protobuf junk filtered (uuid/font)');
+ok(proBin.report.warnings.indexOf('protobuf-best-effort') >= 0, 'pro protobuf fidelity warning');
+
+/* v1.3.0: EasyWorship XML + OpenLP service + format detection */
+const ew = C.parseEasyWorshipXml('<Song><Title>EW Song</Title><Author>Au</Author><Verses>' +
+'<Verse name="Verse 1"><Text>line one\nline two</Text></Verse>' +
+'<Verse name="Chorus"><Text>chorus here</Text></Verse></Verses></Song>');
+eq(ew.report.ok, 1, 'easyworship xml one song');
+ok(ew.songs[0].text.indexOf('[Verse 1]\nline one') === 0 && ew.songs[0].text.indexOf('[Chorus]') > 0,
+'easyworship sections preserved');
+const osj = C.parseOpenLpServiceJson(JSON.stringify([
+{ header: { title: 'OS Song', authors: ['Au'], ccli_number: '42' },
+data: [{ text: 'first slide' }, { text: 'second slide' }] },
+{ header: { title: 'Bible' }, data: [] }]));
+eq([osj.report.ok, osj.songs[0].ccli, osj.report.skipped.length], [1, '42', 1], 'openlp service json import + skip');
+eq(C.detectSongImport('song.xml', openlyrics).format, 'openlyrics', 'detect openlyrics');
+eq(C.detectSongImport('deck.pro', '').format, 'pro-protobuf', 'detect pro');
+eq(C.detectSongImport('schedule.ewsx', '').supported, true, 'detect ewsx supported');
+eq(C.detectSongImport('Songs.db', '').supported, false, 'detect song database unsupported');
+eq(C.detectSongImport('mystery.xyz', '').reason, 'unknown-format', 'detect unknown format');
+eq(C.mediaKind('song.xml'), 'song-xml', 'media kind xml');
+eq(C.mediaKind('deck.pro6'), 'propresenter', 'media kind pro6');
+eq(C.mediaKind('Songs.sqlite'), 'song-database', 'media kind sqlite');
+
+/* v1.3.0: macros + annotation model */
+const macro = C.normalizeMacro([
+{ type: 'playVideo' }, { type: 'countdown', minutes: 999 }, { type: 'overlay', text: '歡迎' },
+{ type: 'bogus' }, { type: 'overlay', text: '' }, { type: 'gotoPage', page: 0 }, { type: 'wait', seconds: 2 }]);
+eq(macro.actions.map(a => a.type), ['playVideo', 'countdown', 'overlay', 'gotoPage', 'wait'],
+'macro keeps valid actions in order');
+eq([macro.actions[1].minutes, macro.actions[3].page, macro.skipped], [180, 1, 2], 'macro clamps + counts skipped');
+const stroke = C.makeStroke('#f5c542', 99);
+C.strokeAddPoint(stroke, 0.1, 0.1);
+C.strokeAddPoint(stroke, 0.1005, 0.1005);
+C.strokeAddPoint(stroke, 1.4, -0.2);
+eq([stroke.width, stroke.points.length, stroke.points[1]], [24, 2, [1, 0]], 'annotation stroke clamp + dedupe');
+eq(C.undoLastStroke([stroke, stroke]).length, 1, 'annotation undo one stroke');
+
 /* PowerPoint / Keynote parsing with bundled JSZip + fixtures */
 const JSZip = require('../vendor/jszip.min.js');
 (async function () {
@@ -300,7 +435,7 @@ eq(C.keynoteClassify(Object.keys(keyPdf.files)).type, 'preview-pdf', 'keynote pr
 const keyCover = await JSZip.loadAsync(fs.readFileSync(path.join(__dirname, 'fixtures', 'test-cover.key')));
 eq(C.keynoteClassify(Object.keys(keyCover.files)).type, 'cover-only', 'keynote cover-only branch');
 eq(C.keynoteClassify(['Index/Document.iwa']).type, 'none', 'keynote no preview branch');
-ok(Object.keys(I18N['zh-Hant']).length === 391, 'i18n 391 keys after v1.2.0');
+ok(Object.keys(I18N['zh-Hant']).length === 486, 'i18n 486 keys after v1.3.0');
 } catch (e) {
 fail++; console.log('  FAIL - pptx/keynote async tests: ' + e.message);
 }

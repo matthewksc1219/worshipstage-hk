@@ -1,4 +1,4 @@
-# 敬拜投影台 WorshipStage HK v1.2.0
+# 敬拜投影台 WorshipStage HK v1.3.0
 
 免費、冇廣告、本地優先嘅 **iPad 教會投影** WebApp/PWA，畀香港中小教會、團契、主日學義工三步出屏：揀經文／歌詞／投影片 → 睇預覽 → 投影。舊 Limelight App（Ocean Reef Studios，最後 v3.2.4／2017，已 End of Life）嘅新版替代，唔用 Limelight 做公開品牌（商標風險）。
 
@@ -15,17 +15,22 @@
 - **投影**：預覽 Preview／直播 Live 分離＋Take（進階）、全屏大字自動縮放、點擊／滑動／鍵盤／簡報筆翻頁、B 黑屏 W 白屏 L 標誌屏 Esc、進度、轉場、Wake Lock、即打即出覆蓋層、圖層開關（背景／文字／訊息／標誌）、主題／版式（全屏／下三分一／標題＋內文）。
 - **輸出設定**：1920×1080 邏輯畫布向量縮放、輸出比例 16:9/4:3/16:10/跟隨螢幕、填滿方式（完整顯示／填滿裁切／模糊填邊）、安全邊距 0–8%、字體縮放、解像度測試圖、輸出資訊面板。WebApp 唔可以強制改投影機解像度。
 - **程序清單**：經文／歌／Slide／圖片／影片／PDF 頁／黑屏／倒數／時鐘混合排序、複製、多場儲存、列印大字程序表、匯出 .txt。
-- **舞台屏**：第二視窗同步目前／下一頁／和弦（只出舞台屏）／備註／時鐘／倒數（BroadcastChannel，要手動拖去第二屏）。
+- **舞台屏加強**：第二視窗同步目前／下一頁／和弦（只出舞台屏）／備註／時鐘／倒數（BroadcastChannel，要手動拖去第二屏）；版面自訂（區塊開關＋次序、存裝置）、倒數剩餘時間變黃／紅、即時訊息只俾台上睇。
+- **手機遙控**：QR 配對另一部手機／平板轉頁／黑屏／白屏／跳段。純前端 WebRTC data channel，QR 本機生成（vendor MIT QR 庫，唔經外部 API，配對碼唔外洩）；兩部裝置要同一 Wi-Fi，唔係雲端遙控，配對碼只含今次連線網絡資料。
+- **直播下三分一**：純色背景（綠／藍／黑／白）＋下三分一歌詞字幕獨立頁（`lower.html`），跟隨直播目前頁，字體大小／位置／行數可調，俾 OBS 色度鍵疊加。唔係真 alpha，唔係 NDI。
+- **匯入其他平台**：OpenLyrics XML（OpenLP／Quelea／FreeShow，含段落／和弦／CCLI）、ProPresenter .pro6（XML+RTF 文字）／.pro（protobuf 盡力抽文字，還原程度報告講明）、EasyWorship .ewsx／文字匯出、OpenLP 程序檔 .oszl；歌庫 .db／.sqlite 唔直接讀，請先匯出 XML。匯入報告逐項成功／跳過／警告。
+- **動作巨集**：一撳做晒組合（播片／開倒數／宣佈覆蓋／黑屏／跳段／轉頁／舞台訊息），綁去程序項目，載入時自動或一撳執行，清單式編輯。
+- **即場標註**：投影時 Pencil／手指圈畫（顏色／粗幼／復原一筆／清除），逐頁保留、唔改原內容、離開投影清除；標註模式開咗先畫到，唔阻轉頁。
 - **Drive／OneDrive**：即用層經 iPad 檔案選擇器匯入 .txt、系統分享匯出，唔使申請；進階層自備 OAuth Client ID（Google drive.file／OneDrive Files.ReadWrite.AppFolder 最小權限），未設定顯示未連接，真帳號連線未驗。
 - **AI（可選，進階）**：最多 5 槽，本地 Ollama／LM Studio 優先，Key 只存裝置、匯出剔除；只整理宣佈／校對／建議經文出處，輸出草稿要人確認。無 Key 核心功能照用。
 - **歌庫＋CCLI**：標籤／調性／BPM、篩選、段落跳頁、和弦移調＋Capo 換算（舞台屏同步）；投影歌詞自動記 CCLI 使用紀錄（同日去重）、匯出 CSV 申報表、串流授權提醒。
 - **宣佈輪播／倒數**：宣佈文字／投影片組／圖片輪播（每頁秒數、循環、背景音樂），倒數到開場時間到時自動轉下一項。
 - **最近記錄**：自動記錄最近 30 次使用（經文、歌詞、投影片、匯入檔案、Canva、聚會程序），一撳重新開啟／加入程序／直接投影，逐項刪除、一鍵清除，只存裝置；聚會程序同投影片編輯自動留最近 10 個版本快照，可預覽還原，還原前先備份現況。
-- **三語**繁（預設香港用字）／簡／英即時切換（391 keys × 3）、字體三檔、高對比、減少動畫、鍵盤、aria、焦點可見。PWA 離線、溫和更新提示。
+- **三語**繁（預設香港用字）／簡／英即時切換（486 keys × 3）、字體三檔、高對比、減少動畫、鍵盤、aria、焦點可見。PWA 離線、溫和更新提示。
 - **私隱**：冇廣告、冇追蹤、冇帳號；資料只存裝置，JSON 備份剔除 AI Key／Client ID／token，一鍵清除。
 
 ## 誠實界線
-唔扮 PowerPoint/Keynote 完整相容（.pptx 直接匯入係文字框／圖片／備註還原，動畫／SmartArt／圖表可能走樣；版面要準匯出 PDF）；NDI/SDI／多路硬件輸出、原生雙屏控制、ProPresenter 檔案格式，WebApp 做唔到，列桌面版路線圖。iPad Safari 影片以 H.264+AAC 最穩，HEIC 視乎支援。真 iPad AirPlay/HDMI、真投影機、廣東話朗讀音質、真 AI Key、真 Drive/OneDrive 連線、商標查冊未驗。
+唔扮 PowerPoint/Keynote 完整相容（.pptx 直接匯入係文字框／圖片／備註還原，動畫／SmartArt／圖表可能走樣；版面要準匯出 PDF）；NDI/SDI／多路硬件輸出、原生雙屏控制、真 alpha 通道，WebApp 做唔到，列桌面版路線圖；ProPresenter .pro 只抽文字、版面媒體唔保留；手機遙控要同一 Wi-Fi 逐次配對，唔係雲端遙控。iPad Safari 影片以 H.264+AAC 最穩，HEIC 視乎支援。真 iPad AirPlay/HDMI、真投影機、WebRTC 真機配對（iPad＋手機同 Wi-Fi）、OBS 色度鍵真機、廣東話朗讀音質、真 AI Key、真 Drive/OneDrive 連線、商標查冊未驗。
 
 ## 試用
 開 `index.html`（或部署後網址），iPad Safari 分享 → 加入主畫面。測試：`node tests/run-tests.js`、`python3 tests/browser_test.py`。
@@ -33,4 +38,4 @@
 倉庫名：`worshipstage-hk`（私人試點，公開／Pages 另經批准）。只上 GitHub，唔放 Cloudflare。
 
 ## 授權
-MIT License 開源，冇廣告版、免費、任何人都可以用。見 [LICENSE](LICENSE)。PDF.js 為 Apache-2.0，見 `vendor/LICENSE-pdfjs.txt`；JSZip 3.10.1 雙授權 MIT／GPLv3，本程式選 MIT，見 `vendor/LICENSE-jszip.txt`。經文授權見 `docs/授權來源.md`。
+MIT License 開源，冇廣告版、免費、任何人都可以用。見 [LICENSE](LICENSE)。PDF.js 為 Apache-2.0，見 `vendor/LICENSE-pdfjs.txt`；JSZip 3.10.1 雙授權 MIT／GPLv3，本程式選 MIT，見 `vendor/LICENSE-jszip.txt`；QRCode for JavaScript（Kazuhiko Arase）MIT，見 `vendor/LICENSE-qrcode.txt`，QR 全程本機生成。經文授權見 `docs/授權來源.md`。

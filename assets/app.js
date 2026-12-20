@@ -1,8 +1,8 @@
-/* WorshipStage HK v1.2.0 — iPad-first church projection. Local-first, no ads, no tracking. */
+/* WorshipStage HK v1.3.0 — iPad-first church projection. Local-first, no ads, no tracking. */
 (function () {
 'use strict';
 var C = window.WLCore, I18N = window.WLI18n, BIBLE = window.WLBible;
-var VERSION = '1.2.0';
+var VERSION = '1.3.0';
 var $ = function (s, r) { return (r || document).querySelector(s); };
 var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
@@ -23,7 +23,8 @@ editorDeck: null, aiSlots: [
 { provider: 'custom', endpoint: '', model: '', key: '' },
 { provider: 'custom', endpoint: '', model: '', key: '' }],
 cloud: { googleClientId: '', msClientId: '' },
-skipVersion: '', updateLaterUntil: 0,
+skipVersion: '', updateLaterUntil: 0, stageLayout: null,
+lowerThird: { bg: 'green', fontScale: 1, bottom: 6, lines: 2, showTitle: true },
 output: { aspect: '16:9', fill: 'contain', safeMargin: 0, fontScale: 1 }
 };
 var state;
@@ -152,6 +153,8 @@ function emptyDeck(title) { return { title: title || '', kind: 'slides', aspect:
 var previewDeck = emptyDeck(''), previewIdx = 0;
 var liveDeck = emptyDeck(''), liveIdx = 0;
 var overlayMsg = '';
+var stageMessage = '';
+var blackout = '';
 var countdownEnd = 0;
 var channel = ('BroadcastChannel' in window) ? new BroadcastChannel('wlhk-stage') : null;
 
@@ -194,13 +197,28 @@ if (next.length !== state.ccliLog.length) { state.ccliLog = next; save(); }
 }
 function broadcastStage() {
 logCcliIfLyrics();
-if (!channel) return;
 var cur = liveDeck.slides[liveIdx], nxt = liveDeck.slides[liveIdx + 1];
+if (channel) {
+ensureV13State();
 channel.postMessage({
 title: liveDeck.title, current: slideText(cur), next: slideText(nxt),
 chords: (cur && cur.chords) || liveDeck.chords || '', note: (cur && cur.note) || '',
-overlay: overlayMsg, countdownEnd: countdownEnd, idx: liveIdx, total: liveDeck.slides.length
+overlay: overlayMsg, message: stageMessage, countdownEnd: countdownEnd,
+idx: liveIdx, total: liveDeck.slides.length, blackout: blackout,
+layout: state.stageLayout,
+lower: {
+title: state.lowerThird.showTitle ? liveDeck.title : '',
+lines: C.lowerThirdLines(slideText(cur), state.lowerThird.lines),
+settings: state.lowerThird
+}
 });
+}
+if (typeof sendRemoteState === 'function') sendRemoteState();
+}
+if (channel) {
+channel.onmessage = function (e) {
+if (e.data && e.data.kind === 'request-state') broadcastStage();
+};
 }
 
 /* ---------- slide rendering ---------- */
@@ -833,9 +851,13 @@ $('#songText', main).value = '[Verse 1]\nAmazing grace! how sweet the sound\nTha
 refreshPreview();
 };
 $('#importSongBtn', main).onclick = function () {
-pickFile('.txt,text/plain', true, async function (files) {
+pickFile('.txt,.xml,.pro,.pro6,.ewsx,.oszl,.osj,text/plain', true, async function (files) {
 var added = 0;
 for (var i = 0; i < files.length; i++) {
+if (C.mediaKind(files[i].name, files[i].type) !== 'txt') {
+await importPlatformFiles([files[i]], main);
+continue;
+}
 var text = await files[i].text();
 var songs = C.parseSongTxt(text, files[i].name.replace(/\.txt$/i, ''));
 songs.forEach(function (s) { state.songs.push(Object.assign({ chords: '', fav: false }, s)); added++; });
@@ -1062,6 +1084,9 @@ var kind = C.mediaKind(f.name, f.type);
 if (kind === 'ppt-old') { toast(t('pptOld')); var rp = $('#pptxReport', main); if (rp) rp.innerHTML = '<div class="notice error-box">' + esc(t('pptOld')) + '</div>'; continue; }
 if (kind === 'pptx') { await importPptxFile(f, main); continue; }
 if (kind === 'keynote') { await importKeynoteFile(f, main); continue; }
+if (['song-xml', 'propresenter', 'ewsx', 'openlp-service', 'song-database'].indexOf(kind) >= 0) {
+await importPlatformFiles([f], main); continue;
+}
 if (kind === 'unknown') { toast(t('unsupported') + ': ' + f.name); continue; }
 if (f.size > 200 * 1024 * 1024 && !confirm(t('largeFile') + '\n' + f.name)) continue;
 if (kind === 'txt') {
@@ -1241,6 +1266,10 @@ main.appendChild(el(
 '<label for="albumSeconds">' + esc(t('albumSeconds')) + '</label><input id="albumSeconds" type="number" min="0" value="5" style="max-width:160px">' +
 '<div id="imageTools"></div></div>' +
 '<div class="card"><h2>PDF</h2><p class="muted small">' + esc(t('pdfHint')) + '</p><div id="pdfTools"></div></div>' +
+'<div class="card"><h2>🎼 ' + esc(t('importPlatformTitle')) + '</h2>' +
+'<p class="muted small">' + esc(t('importPlatformHint')) + '</p>' +
+'<button class="btn primary" id="impPlatformBtn">' + esc(t('importPlatformBtn')) + '</button>' +
+'<div id="platformReport"></div></div>' +
 '<div class="card">' + previewLiveHTML() + '</div>'));
 async function afterImport(added) {
 renderMediaTools(main);
@@ -1258,6 +1287,11 @@ function pickPptx() { pickFile('.pptx,.key,.ppt', true, async function (f) { aft
 $('#impPptx', main).onclick = pickPptx;
 $('#impPptx2', main).onclick = pickPptx;
 $('#impCanva', main).onclick = function () { var n = $('#canvaUrl', main); if (n) { n.scrollIntoView({ behavior: 'smooth', block: 'center' }); n.focus(); } };
+$('#impPlatformBtn', main).onclick = function () {
+pickFile('.xml,.pro,.pro6,.ewsx,.oszl,.osj,.db,.sqlite,.txt', true, async function (files) {
+await importPlatformFiles(files, main);
+});
+};
 function canvaFromInput() {
 var parsed = C.parseCanvaUrl(($('#canvaUrl', main).value || '').trim());
 if (!parsed) { $('#canvaMsg', main).innerHTML = '<div class="notice error-box">' + esc(t('canvaInvalid')) + '</div>'; toast(t('canvaInvalid')); return null; }
@@ -2165,6 +2199,7 @@ if (inner) {
 var sc = C.safeScale(out.safeMargin || 0);
 inner.style.transform = 'scale(' + sc + ')';
 }
+drawAnnotation();
 var blur = $('#projectorBlur');
 if (out.fill === 'blur') {
 if (!blur) {
@@ -2183,6 +2218,8 @@ hydrateMedia(blur);
 var wakeLockObj = null, autoTimer = null;
 async function openProjector() {
 if (!liveDeck.slides.length) { toast(t('emptyDeck')); return; }
+bindAnnotation();
+refreshAnnotBar();
 $('#projector').classList.add('on');
 renderProjector();
 var el = $('#projector');
@@ -2192,6 +2229,9 @@ try { wakeLockObj = await navigator.wakeLock.request('screen'); } catch (e) {}
 }
 }
 function closeProjector() {
+setAnnotMode(false);
+clearAnnotation(true);
+blackout = '';
 $('#projector').classList.remove('on');
 clearTimeout(autoTimer);
 stopCarouselMusic();
@@ -2211,11 +2251,14 @@ if (slide && slide.autoAdvance > 0) {
 autoTimer = setTimeout(function () { stepLive(1); }, slide.autoAdvance * 1000);
 }
 setupProjectorVideo(slide);
+renderBlackout();
+drawAnnotation();
 broadcastStage();
 }
 function stepLive(d) {
 if (!liveDeck.slides.length) return;
 if (d > 0 && liveIdx >= liveDeck.slides.length - 1 && liveDeck.loop) {
+blackout = '';
 liveIdx = 0;
 if ($('#projector').classList.contains('on')) renderProjector();
 renderPreviewLive();
@@ -2223,7 +2266,8 @@ broadcastStage();
 return;
 }
 var next = Math.max(0, Math.min(liveDeck.slides.length - 1, liveIdx + d));
-if (next === liveIdx && d > 0) return;
+if (next === liveIdx && d > 0 && !blackout) return;
+blackout = '';
 liveIdx = next;
 var s = liveDeck.slides[liveIdx];
 if (s && s.special === 'countdown') countdownEnd = s.targetTime || countdownEnd || (Date.now() + (s.seconds || 300) * 1000);
@@ -2296,7 +2340,7 @@ state.services.map(function (s) { return '<option value="' + s.id + '"' + (s.id 
 '<button class="btn" id="addClockBtn">' + esc(t('addClock')) + '</button>' +
 '<button class="btn" id="printSvcBtn">' + esc(t('printService')) + '</button>' +
 '<button class="btn" id="exportSvcBtn">' + esc(t('exportServiceTxt')) + '</button></div>' +
-'<div id="svcItems" style="margin-top:14px"></div>' +
+'<div id="svcItems" style="margin-top:14px"></div><div id="macroEditor"></div>' +
 '<div class="card">' + previewLiveHTML() + '</div>'));
 function renderItems() {
 $('#svcItems', main).innerHTML = svc.items.length ? svc.items.map(function (item, i) {
@@ -2306,6 +2350,10 @@ return '<div class="list-item"><span class="title">' + (i + 1) + '. ' + esc(item
 '<button class="btn small" data-sup="' + i + '">▲</button><button class="btn small" data-sdown="' + i + '">▼</button>' +
 '<button class="btn small" data-sdup="' + i + '">' + esc(t('duplicate')) + '</button>' +
 '<button class="btn small danger" data-sdel="' + i + '">' + esc(t('delete')) + '</button>' +
+'<button class="btn small" data-smacro="' + i + '">⚡ ' +
+esc(item.macro && item.macro.actions && item.macro.actions.length ? t('macroBound') + ' (' + item.macro.actions.length + ')' : t('macroTitle')) + '</button>' +
+(item.macro && item.macro.actions && item.macro.actions.length ?
+'<button class="btn small accent" data-smacrorun="' + i + '">▶ ' + esc(t('macroRun')) + '</button>' : '') +
 '<span class="row" style="flex-basis:100%"><input class="grow" data-snote="' + i + '" placeholder="' + esc(t('slideNote')) + '" value="' + esc(item.note || '') + '">' +
 '<input class="grow" data-schords="' + i + '" placeholder="' + esc(t('chords')) + '" value="' + esc(item.chords || '') + '">' +
 '<label>' + esc(t('autoAdvance')) + ' <input type="number" min="0" data-sauto="' + i + '" value="' + (item.autoAdvance || 0) + '" style="width:90px"></label></span></div>';
@@ -2317,6 +2365,9 @@ deck.chords = item.chords || deck.chords || '';
 if (item.autoAdvance) deck.slides.forEach(function (s) { s.autoAdvance = item.autoAdvance; });
 setPreview(deck, 0);
 recordHistory('service', svc.name, null, { serviceId: svc.id, service: svc });
+if (item.macro && item.macro.autoRun && item.macro.actions && item.macro.actions.length) {
+runMacro(item.macro.actions);
+}
 }; });
 $$('[data-sup]', main).forEach(function (b) { b.onclick = function () { var i = +b.getAttribute('data-sup'); if (i > 0) { svc.items = C.moveItem(svc.items, i, i - 1); save(); snapshotService(); renderItems(); } }; });
 $$('[data-sdown]', main).forEach(function (b) { b.onclick = function () { var i = +b.getAttribute('data-sdown'); if (i < svc.items.length - 1) { svc.items = C.moveItem(svc.items, i, i + 1); save(); snapshotService(); renderItems(); } }; });
@@ -2325,6 +2376,21 @@ var copy = JSON.parse(JSON.stringify(svc.items[+b.getAttribute('data-sdup')]));
 copy.id = C.uid('item'); svc.items.push(copy); save(); snapshotService(); renderItems();
 }; });
 $$('[data-sdel]', main).forEach(function (b) { b.onclick = function () { svc.items.splice(+b.getAttribute('data-sdel'), 1); save(); snapshotService(); renderItems(); }; });
+$$('[data-smacro]', main).forEach(function (b) {
+b.onclick = function () {
+var i = +b.getAttribute('data-smacro');
+macroEditorIdx = macroEditorIdx === i ? -1 : i;
+renderMacroEditor(main, svc);
+var ed = $('#macroEditor', main);
+if (ed && macroEditorIdx >= 0) ed.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+};
+});
+$$('[data-smacrorun]', main).forEach(function (b) {
+b.onclick = function () {
+var item = svc.items[+b.getAttribute('data-smacrorun')];
+if (item.macro) runMacro(item.macro.actions);
+};
+});
 $$('[data-snote]', main).forEach(function (n) { n.addEventListener('change', function () { svc.items[+n.getAttribute('data-snote')].note = n.value; save(); }); });
 $$('[data-schords]', main).forEach(function (n) { n.addEventListener('change', function () { svc.items[+n.getAttribute('data-schords')].chords = n.value; save(); }); });
 $$('[data-sauto]', main).forEach(function (n) { n.addEventListener('change', function () { svc.items[+n.getAttribute('data-sauto')].autoAdvance = +n.value || 0; save(); }); });
@@ -2390,6 +2456,7 @@ box.innerHTML = '<h3>' + esc(t('live')) + '</h3><div style="font-size:1.4em;whit
 '<p data-clock style="font-size:1.6em;font-weight:800"></p>';
 tickClocks();
 }
+bindStageV13(main);
 renderStagePreview();
 var iv = setInterval(function () {
 if (currentView !== 'stage') { clearInterval(iv); return; }
@@ -2813,6 +2880,773 @@ $('#aiOutput', main).value = t('error') + ': ' + e.message;
 }
 
 /* ---------- help / settings ---------- */
+/* ================= v1.3.0: remote / lower third / stage layout /
+   platform import / macros / annotation ================= */
+function ensureV13State() {
+state.stageLayout = C.normalizeStageLayout(state.stageLayout);
+if (!state.lowerThird || typeof state.lowerThird !== 'object') {
+state.lowerThird = { bg: 'green', fontScale: 1, bottom: 6, lines: 2, showTitle: true };
+}
+}
+ensureV13State();
+
+function setBlackout(kind) {
+blackout = kind || '';
+if ($('#projector').classList.contains('on')) renderProjector();
+broadcastStage();
+}
+function renderBlackout() {
+var ov = $('#blackoutOverlay');
+if (!ov) return;
+if (!blackout) { ov.style.display = 'none'; ov.innerHTML = ''; return; }
+ov.style.display = 'flex';
+ov.style.background = blackout === 'white' ? '#fff' : blackout === 'logo' ? '#0b2e2a' : '#000';
+ov.innerHTML = blackout === 'logo' ? '<img src="icon-512.png" alt="" style="width:30%;border-radius:12%">' : '';
+}
+
+/* ---------- annotation overlay (Pencil / finger, never saved) ---------- */
+var annotMode = false, annotColor = '#f5c542', annotWidth = 5;
+var annotStrokes = {}, annotCurrent = null;
+function annotList() {
+if (!annotStrokes[liveIdx]) annotStrokes[liveIdx] = [];
+return annotStrokes[liveIdx];
+}
+function drawAnnotation() {
+var canvas = $('#annotCanvas');
+if (!canvas || !$('#projector').classList.contains('on')) return;
+var screen = $('#projectorScreen');
+var rect = screen.getBoundingClientRect();
+var dpr = window.devicePixelRatio || 1;
+canvas.style.left = rect.left + 'px'; canvas.style.top = rect.top + 'px';
+canvas.style.width = rect.width + 'px'; canvas.style.height = rect.height + 'px';
+var w = Math.max(2, Math.round(rect.width * dpr)), h = Math.max(2, Math.round(rect.height * dpr));
+if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+var ctx = canvas.getContext('2d');
+ctx.clearRect(0, 0, w, h);
+ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+annotList().concat(annotCurrent ? [annotCurrent] : []).forEach(function (stroke) {
+if (!stroke.points.length) return;
+ctx.strokeStyle = stroke.color;
+ctx.lineWidth = stroke.width * h / 540;
+ctx.beginPath();
+stroke.points.forEach(function (pt, i) {
+var x = pt[0] * w, y = pt[1] * h;
+if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+});
+if (stroke.points.length === 1) ctx.lineTo(stroke.points[0][0] * w + 0.1, stroke.points[0][1] * h + 0.1);
+ctx.stroke();
+});
+}
+function setAnnotMode(on) {
+annotMode = !!on;
+var canvas = $('#annotCanvas');
+if (canvas) canvas.style.pointerEvents = annotMode ? 'auto' : 'none';
+var btn = $('#annotToggle');
+if (btn) { btn.setAttribute('aria-pressed', annotMode); btn.textContent = '✏️ ' + t(annotMode ? 'annotOff' : 'annotOn'); }
+var bar = $('#annotBar');
+if (bar) bar.style.opacity = annotMode ? '1' : '';
+}
+function clearAnnotation(all) {
+if (all) annotStrokes = {};
+else annotStrokes[liveIdx] = [];
+annotCurrent = null;
+drawAnnotation();
+}
+function bindAnnotation() {
+var canvas = $('#annotCanvas');
+if (!canvas || canvas._bound) return;
+canvas._bound = true;
+function pos(e) {
+var rect = $('#projectorScreen').getBoundingClientRect();
+return [(e.clientX - rect.left) / rect.width, (e.clientY - rect.top) / rect.height];
+}
+canvas.addEventListener('pointerdown', function (e) {
+if (!annotMode) return;
+e.preventDefault();
+try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
+annotCurrent = C.makeStroke(annotColor, annotWidth);
+var p = pos(e);
+C.strokeAddPoint(annotCurrent, p[0], p[1]);
+drawAnnotation();
+});
+canvas.addEventListener('pointermove', function (e) {
+if (!annotMode || !annotCurrent) return;
+e.preventDefault();
+var p = pos(e);
+C.strokeAddPoint(annotCurrent, p[0], p[1]);
+drawAnnotation();
+});
+function endStroke() {
+if (!annotCurrent) return;
+if (annotCurrent.points.length) annotList().push(annotCurrent);
+annotCurrent = null;
+drawAnnotation();
+}
+canvas.addEventListener('pointerup', endStroke);
+canvas.addEventListener('pointercancel', endStroke);
+$('#annotToggle').onclick = function () { setAnnotMode(!annotMode); };
+$('#annotUndo').onclick = function () { annotStrokes[liveIdx] = C.undoLastStroke(annotList()); drawAnnotation(); };
+$('#annotClear').onclick = function () { clearAnnotation(false); };
+$('#annotExit').onclick = function () { closeProjector(); };
+$$('#annotBar [data-annot-color]').forEach(function (b) {
+b.onclick = function () {
+annotColor = b.getAttribute('data-annot-color');
+$$('#annotBar [data-annot-color]').forEach(function (x) { x.setAttribute('aria-pressed', x === b); });
+if (!annotMode) setAnnotMode(true);
+};
+});
+$('#annotWidth').onchange = function (e) { annotWidth = +e.target.value || 5; };
+}
+function refreshAnnotBar() {
+var undo = $('#annotUndo'), clear = $('#annotClear');
+if (undo) undo.textContent = '↩ ' + t('annotUndo');
+if (clear) clear.textContent = '🧹 ' + t('annotClear');
+var w = $('#annotWidth');
+if (w) w.setAttribute('aria-label', t('annotWidth'));
+setAnnotMode(annotMode);
+}
+
+/* ---------- macros ---------- */
+function macroDelay(seconds) {
+return new Promise(function (res) { setTimeout(res, Math.max(0, seconds) * 1000); });
+}
+async function runMacro(actions) {
+var plan = C.normalizeMacro(actions).actions;
+for (var i = 0; i < plan.length; i++) {
+var step = plan[i];
+if (step.type === 'next') stepLive(1);
+else if (step.type === 'prev') stepLive(-1);
+else if (step.type === 'black' || step.type === 'white' || step.type === 'logo') setBlackout(step.type);
+else if (step.type === 'overlay') {
+overlayMsg = step.text; broadcastStage(); renderPreviewLive();
+if ($('#projector').classList.contains('on')) renderProjector();
+} else if (step.type === 'clearOverlay') {
+overlayMsg = ''; broadcastStage(); renderPreviewLive();
+if ($('#projector').classList.contains('on')) renderProjector();
+} else if (step.type === 'countdown') {
+countdownEnd = Date.now() + step.minutes * 60000;
+if (!liveDeck.slides.length) {
+var deck = emptyDeck(t('addCountdown'));
+deck.slides = [{ id: C.uid('slide'), special: 'countdown', seconds: step.minutes * 60,
+bg: { kind: 'inherit' }, elements: [], note: '', transition: 'fade', autoAdvance: 0 }];
+setPreview(deck, 0);
+}
+broadcastStage(); tickClocks();
+} else if (step.type === 'gotoSection') {
+var found = C.sectionFirstPages(liveDeck.slides).filter(function (x) {
+return x.section === step.section || x.section.indexOf(step.section) >= 0;
+})[0];
+if (found) { liveIdx = found.page; blackout = ''; if ($('#projector').classList.contains('on')) renderProjector(); renderPreviewLive(); broadcastStage(); }
+} else if (step.type === 'gotoPage') {
+if (liveDeck.slides.length) {
+liveIdx = Math.max(0, Math.min(liveDeck.slides.length - 1, step.page - 1));
+blackout = '';
+if ($('#projector').classList.contains('on')) renderProjector();
+renderPreviewLive(); broadcastStage();
+}
+} else if (step.type === 'playVideo') {
+var vi = liveDeck.slides.findIndex(function (s) {
+return (s.elements || []).some(function (e) { return e.type === 'video'; });
+});
+if (vi >= 0) {
+liveIdx = vi; blackout = '';
+if ($('#projector').classList.contains('on')) renderProjector();
+renderPreviewLive(); broadcastStage();
+var video = $('#projectorScreen video[data-video]');
+if (video) video.play().catch(function () {});
+}
+} else if (step.type === 'stageMessage') {
+stageMessage = step.text; broadcastStage();
+} else if (step.type === 'clearStageMessage') {
+stageMessage = ''; broadcastStage();
+} else if (step.type === 'wait') {
+await macroDelay(step.seconds);
+}
+}
+return plan.length;
+}
+
+/* ---------- platform song import (OpenLyrics / ProPresenter / EasyWorship / OpenLP) ---------- */
+function importWarningText(code) {
+if (code === 'protobuf-best-effort') return t('importProWarn');
+if (code === 'layout-media-not-imported') return t('importLayoutWarn');
+if (/no-(readable-text|song-text|text-slides|song-element)/.test(code)) return t('importNoText');
+if (code === 'database-export-first') return t('importUnsupportedDb');
+if (code === 'unknown-format') return t('importUnsupportedUnknown');
+return code;
+}
+function addImportedSongs(songs) {
+var added = 0;
+(songs || []).forEach(function (s) {
+state.songs.push(Object.assign({ chords: '', fav: false, secondText: '' }, s));
+added++;
+});
+return added;
+}
+async function importPlatformFiles(files, main) {
+var reports = [];
+for (var i = 0; i < files.length; i++) {
+var f = files[i];
+var kind = C.mediaKind(f.name, f.type);
+var base = f.name.replace(/\.[^.]+$/, '');
+var entry = { file: f.name, format: kind, okText: '', skipped: [], warnings: [] };
+try {
+if (kind === 'song-database') {
+entry.format = 'song-database';
+entry.skipped.push(f.name);
+entry.warnings.push('database-export-first');
+} else if (kind === 'song-xml' || kind === 'txt') {
+var text = await f.text();
+var detected = C.detectSongImport(f.name, text);
+entry.format = detected.format;
+if (!detected.supported) { entry.skipped.push(f.name); entry.warnings.push(detected.reason); }
+else if (detected.format === 'openlyrics') {
+var r1 = C.parseOpenLyrics(text, base);
+entry.okText = addImportedSongs(r1.songs) + ' ' + t('importSongsAdded');
+entry.skipped = r1.report.skipped; entry.warnings = r1.report.warnings;
+} else if (detected.format === 'easyworship-xml') {
+var r2 = C.parseEasyWorshipXml(text, base);
+entry.okText = addImportedSongs(r2.songs) + ' ' + t('importSongsAdded');
+entry.skipped = r2.report.skipped; entry.warnings = r2.report.warnings;
+} else {
+var songs = C.parseSongTxt(text, base);
+entry.okText = addImportedSongs(songs) + ' ' + t('importSongsAdded');
+}
+} else if (kind === 'propresenter') {
+var buf = await f.arrayBuffer();
+var pro = C.parseProPresenter(new Uint8Array(buf), base);
+entry.format = pro.report.format;
+entry.skipped = pro.report.skipped; entry.warnings = pro.report.warnings;
+if (pro.slides.length) {
+var deck = emptyDeck(pro.title || base);
+deck.kind = 'slides';
+deck.slides = pro.slides.map(function (sl) {
+var slide = C.makeSlide('lyrics');
+slide.bg = { kind: 'inherit' };
+slide.note = sl.label || '';
+slide.elements[0].text = sl.text;
+if (sl.label) slide.elements.push(C.makeElement('text',
+{ text: sl.label, x: 4, y: 3, w: 30, h: 6, fontSize: 2.8, bold: false, align: 'left' }));
+return slide;
+});
+if (pro.author || pro.ccli) {
+deck.slides[0].elements.push(C.makeElement('text',
+{ text: C.copyrightLine(pro), x: 15, y: 91, w: 70, h: 6, fontSize: 2.4, bold: false }));
+}
+state.editorDeck = JSON.parse(JSON.stringify(deck));
+setPreview(deck, 0);
+recordHistory('import', f.name, deck);
+entry.okText = pro.slides.length + ' ' + t('importSlidesAdded');
+} else entry.skipped.push(f.name);
+} else if (kind === 'ewsx' || kind === 'openlp-service') {
+if (typeof JSZip === 'undefined') throw new Error('JSZip missing');
+var zip = await JSZip.loadAsync(f);
+var names = Object.keys(zip.files).filter(function (n) { return !zip.files[n].dir; });
+var total = 0;
+for (var j = 0; j < names.length; j++) {
+var name = names[j];
+if (/\.xml$/i.test(name)) {
+var xml = await zip.file(name).async('string');
+var det = C.detectSongImport(name, xml);
+var parsed = det.format === 'openlyrics' ? C.parseOpenLyrics(xml, base) : C.parseEasyWorshipXml(xml, base);
+total += addImportedSongs(parsed.songs);
+entry.skipped = entry.skipped.concat(parsed.report.skipped);
+entry.warnings = entry.warnings.concat(parsed.report.warnings);
+} else if (/\.(osj|json)$/i.test(name)) {
+var osj = C.parseOpenLpServiceJson(await zip.file(name).async('string'), base);
+total += addImportedSongs(osj.songs);
+entry.skipped = entry.skipped.concat(osj.report.skipped);
+entry.warnings = entry.warnings.concat(osj.report.warnings);
+}
+}
+entry.format = kind === 'ewsx' ? 'ewsx-zip' : 'openlp-service';
+if (total) entry.okText = total + ' ' + t('importSongsAdded');
+else { entry.skipped.push(f.name); entry.warnings.push('no-song-text'); }
+} else {
+entry.skipped.push(f.name);
+entry.warnings.push('unknown-format');
+}
+} catch (e) {
+entry.skipped.push(f.name);
+entry.warnings.push(t('error') + ': ' + (e.message || e));
+}
+reports.push(entry);
+}
+save();
+var box = main ? $('#platformReport', main) : null;
+var html = '<div class="notice"><strong>' + esc(t('importReport')) + '</strong>' + reports.map(function (r) {
+return '<br><strong>' + esc(r.file) + '</strong> (' + esc(r.format) + ')' +
+(r.okText ? '<br>✓ ' + esc(t('importReportOk')) + ': ' + esc(r.okText) : '') +
+(r.skipped.length ? '<br>↷ ' + esc(t('importReportSkipped')) + ': ' + esc(r.skipped.join(', ')) : '') +
+(r.warnings.length ? '<br>⚠ ' + esc(t('importReportWarn')) + ': ' +
+r.warnings.map(function (w) { return esc(importWarningText(w)); }).join('；') : '');
+}).join('') + '</div>';
+if (box) box.innerHTML = html;
+toast(t('done') + ': ' + reports.map(function (r) { return r.file; }).join(', '));
+return reports;
+}
+
+/* ---------- phone remote: host side (WebRTC data channel, LAN only) ---------- */
+var remotePc = null, remoteDc = null, remoteStatus = 'idle';
+function drawQr(canvas, text) {
+if (!canvas || !window.WLQRCode) return false;
+try {
+var qr = window.WLQRCode.makeQr(text);
+var n = qr.getModuleCount(), quiet = 4;
+var scale = Math.max(2, Math.floor(340 / (n + quiet * 2)));
+canvas.width = canvas.height = (n + quiet * 2) * scale;
+var ctx = canvas.getContext('2d');
+ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+ctx.fillStyle = '#000';
+for (var r = 0; r < n; r++) for (var c = 0; c < n; c++) {
+if (qr.isDark(r, c)) ctx.fillRect((c + quiet) * scale, (r + quiet) * scale, scale, scale);
+}
+return true;
+} catch (e) { return false; }
+}
+function waitIceGathering(pc) {
+return new Promise(function (resolve) {
+if (pc.iceGatheringState === 'complete') { resolve(); return; }
+var done = false;
+var finish = function () { if (!done) { done = true; resolve(); } };
+setTimeout(finish, 4000);
+pc.addEventListener('icegatheringstatechange', function () {
+if (pc.iceGatheringState === 'complete') finish();
+});
+});
+}
+function setRemoteStatus(status, main) {
+remoteStatus = status;
+var elx = main ? $('#remoteStatus', main) : $('#remoteStatus');
+if (elx) {
+elx.textContent = status === 'connected' ? '🟢 ' + t('remoteConnected') :
+status === 'waiting' ? '🟡 ' + t('remoteWaiting') :
+status === 'connecting' ? '🟡 ' + t('remoteConnecting') :
+status === 'disconnected' ? '🔴 ' + t('remoteDisconnected') : '';
+}
+}
+function sendRemoteState() {
+if (!remoteDc || remoteDc.readyState !== 'open') return;
+try {
+remoteDc.send(JSON.stringify(C.buildRemoteState(
+liveDeck.title, liveDeck.slides.map(slideText),
+C.sectionFirstPages(liveDeck.slides), liveIdx, overlayMsg, blackout)));
+} catch (e) {}
+}
+function handleRemoteCommand(msg) {
+if (!msg || msg.kind !== 'cmd') return;
+if (msg.cmd === 'next') stepLive(1);
+else if (msg.cmd === 'prev') stepLive(-1);
+else if (msg.cmd === 'black') setBlackout('black');
+else if (msg.cmd === 'white') setBlackout('white');
+else if (msg.cmd === 'restore') setBlackout('');
+else if (msg.cmd === 'goto' && liveDeck.slides.length) {
+liveIdx = Math.max(0, Math.min(liveDeck.slides.length - 1, +msg.page || 0));
+blackout = '';
+if ($('#projector').classList.contains('on')) renderProjector();
+renderPreviewLive(); broadcastStage();
+}
+sendRemoteState();
+}
+function stopRemote(main) {
+if (remoteDc) { try { remoteDc.close(); } catch (e) {} remoteDc = null; }
+if (remotePc) { try { remotePc.close(); } catch (e) {} remotePc = null; }
+setRemoteStatus('idle', main);
+var box = main ? $('#remotePairBox', main) : null;
+if (box) box.style.display = 'none';
+}
+async function startRemotePairing(main) {
+if (!window.RTCPeerConnection) { toast(t('remoteUnsupported')); return; }
+stopRemote(main);
+remotePc = new RTCPeerConnection({ iceServers: [] });
+remoteDc = remotePc.createDataChannel('remote');
+remoteDc.onopen = function () { setRemoteStatus('connected', main); sendRemoteState(); toast(t('remoteConnected')); };
+remoteDc.onclose = function () { setRemoteStatus('disconnected', main); };
+remoteDc.onmessage = function (e) {
+try { handleRemoteCommand(JSON.parse(e.data)); } catch (err) {}
+};
+remotePc.onconnectionstatechange = function () {
+if (remotePc && (remotePc.connectionState === 'disconnected' || remotePc.connectionState === 'failed' ||
+remotePc.connectionState === 'closed')) setRemoteStatus('disconnected', main);
+};
+var offer = await remotePc.createOffer();
+await remotePc.setLocalDescription(offer);
+await waitIceGathering(remotePc);
+var code = C.encodePairingCode(remotePc.localDescription.sdp, 'offer');
+var url = location.href.split(/[?#]/)[0] + '?remote=' + encodeURIComponent(code);
+var box = $('#remotePairBox', main);
+if (box) box.style.display = 'block';
+var codeEl = $('#remoteOfferCode', main);
+if (codeEl) codeEl.value = code;
+drawQr($('#remoteQr', main), url);
+setRemoteStatus('waiting', main);
+}
+async function connectRemoteAnswer(main) {
+var input = $('#remoteAnswerCode', main);
+var decoded = C.decodePairingCode(input ? input.value : '');
+if (!remotePc || !decoded || decoded.type !== 'answer') { toast(t('remotePairFail')); return; }
+try {
+setRemoteStatus('connecting', main);
+await remotePc.setRemoteDescription({ type: 'answer', sdp: decoded.sdp });
+} catch (e) {
+setRemoteStatus('disconnected', main);
+toast(t('remotePairFail'));
+}
+}
+
+/* ---------- phone remote: remote-device side (?remote=CODE) ---------- */
+function renderRemoteMode(offerCode) {
+document.title = t('remoteModeTitle') + ' — ' + t('appName');
+var header = document.querySelector('header.top'), tabs = $('#tabs'), main = $('#main');
+if (header) header.style.display = 'none';
+if (tabs) tabs.style.display = 'none';
+if (main) main.style.display = 'none';
+var root = document.createElement('div');
+root.id = 'remoteRoot';
+root.innerHTML =
+'<h1>📱 ' + esc(t('remoteModeTitle')) + '</h1>' +
+'<p class="muted" id="remoteDevStatus">' + esc(t('remoteConnecting')) + '</p>' +
+'<div class="card" id="remoteAnswerBox" style="display:none">' +
+'<p>' + esc(t('remoteAnswerHint')) + '</p>' +
+'<canvas id="remoteAnswerQr" style="max-width:100%;height:auto;background:#fff;border-radius:12px"></canvas>' +
+'<label>' + esc(t('remoteAnswerLabel')) + '</label>' +
+'<textarea id="remoteAnswerText" rows="4" readonly></textarea>' +
+'<div class="row" style="margin-top:10px"><button class="btn" id="remoteCopyAnswer">' + esc(t('remoteCopyCode')) + '</button></div></div>' +
+'<div class="card" id="remotePasteBox" style="display:none">' +
+'<label>' + esc(t('remotePasteHost')) + '</label>' +
+'<textarea id="remotePasteCode" rows="4"></textarea>' +
+'<div class="row" style="margin-top:10px"><button class="btn primary" id="remotePasteBtn">' + esc(t('remoteConnectBtn')) + '</button></div></div>' +
+'<div class="card"><div class="muted small">' + esc(t('remoteCurrent')) + '</div>' +
+'<div id="remoteTitle" style="font-size:1.5em;font-weight:800"></div>' +
+'<div id="remoteCurrentText" style="white-space:pre-wrap;font-size:1.2em;min-height:3em"></div>' +
+'<div class="muted" id="remoteProgress"></div></div>' +
+'<div class="remote-grid">' +
+'<button class="btn remote-big" data-remote-cmd="prev">◀ ' + esc(t('prev')) + '</button>' +
+'<button class="btn primary remote-big" data-remote-cmd="next">' + esc(t('next')) + ' ▶</button>' +
+'<button class="btn remote-big" data-remote-cmd="black">' + esc(t('remoteBlack')) + '</button>' +
+'<button class="btn remote-big" data-remote-cmd="white">' + esc(t('remoteWhite')) + '</button>' +
+'<button class="btn accent remote-big" data-remote-cmd="restore" style="grid-column:1/-1">' + esc(t('remoteRestore')) + '</button></div>' +
+'<h3>' + esc(t('remoteSections')) + '</h3><div id="remoteSections" class="row"></div>';
+document.body.appendChild(root);
+var statusEl = $('#remoteDevStatus', root);
+var dc = null;
+function sendCmd(cmd, page) {
+if (!dc || dc.readyState !== 'open') { toast(t('remoteDisconnected')); return; }
+dc.send(JSON.stringify({ kind: 'cmd', cmd: cmd, page: page }));
+}
+$$('[data-remote-cmd]', root).forEach(function (b) {
+b.onclick = function () { sendCmd(b.getAttribute('data-remote-cmd')); };
+});
+$('#remoteCopyAnswer', root).onclick = function () {
+var ta = $('#remoteAnswerText', root);
+ta.select();
+if (navigator.clipboard) navigator.clipboard.writeText(ta.value).catch(function () {});
+else document.execCommand('copy');
+toast(t('done'));
+};
+async function join(code) {
+var decoded = C.decodePairingCode(code);
+if (!decoded || decoded.type !== 'offer') { statusEl.textContent = '🔴 ' + t('remotePairFail'); return; }
+if (!window.RTCPeerConnection) { statusEl.textContent = '🔴 ' + t('remoteUnsupported'); return; }
+var pc = new RTCPeerConnection({ iceServers: [] });
+pc.ondatachannel = function (e) {
+dc = e.channel;
+dc.onopen = function () {
+statusEl.textContent = '🟢 ' + t('remoteConnected');
+$('#remoteAnswerBox', root).style.display = 'none';
+};
+dc.onclose = function () { statusEl.textContent = '🔴 ' + t('remoteDisconnected'); };
+dc.onmessage = function (ev) {
+var msg;
+try { msg = JSON.parse(ev.data); } catch (err) { return; }
+if (msg.kind !== 'state') return;
+$('#remoteTitle', root).textContent = msg.title || t('remoteNoDeck');
+$('#remoteCurrentText', root).textContent = msg.blackout ? '(' + t(msg.blackout === 'white' ? 'remoteWhite' : 'remoteBlack') + ')' : (msg.current || '');
+$('#remoteProgress', root).textContent = msg.total ? (msg.idx + 1) + ' / ' + msg.total : '';
+$('#remoteSections', root).innerHTML = (msg.sections || []).map(function (s) {
+return '<button class="chip" data-remote-goto="' + s.page + '">' + esc(s.section) + '</button>';
+}).join('');
+$$('[data-remote-goto]', root).forEach(function (b) {
+b.onclick = function () { sendCmd('goto', +b.getAttribute('data-remote-goto')); };
+});
+};
+};
+pc.onconnectionstatechange = function () {
+if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
+statusEl.textContent = '🔴 ' + t('remoteDisconnected');
+}
+};
+try {
+await pc.setRemoteDescription({ type: 'offer', sdp: decoded.sdp });
+var answer = await pc.createAnswer();
+await pc.setLocalDescription(answer);
+await waitIceGathering(pc);
+var answerCode = C.encodePairingCode(pc.localDescription.sdp, 'answer');
+$('#remoteAnswerBox', root).style.display = 'block';
+$('#remoteAnswerText', root).value = answerCode;
+drawQr($('#remoteAnswerQr', root), answerCode);
+statusEl.textContent = '🟡 ' + t('remoteWaiting');
+} catch (e) {
+statusEl.textContent = '🔴 ' + t('remotePairFail');
+}
+}
+if (offerCode) join(offerCode);
+else {
+$('#remotePasteBox', root).style.display = 'block';
+statusEl.textContent = t('remoteHint');
+$('#remotePasteBtn', root).onclick = function () { join($('#remotePasteCode', root).value); };
+}
+if (state.wakeLock && 'wakeLock' in navigator) {
+navigator.wakeLock.request('screen').catch(function () {});
+}
+}
+
+/* ---------- stage view v1.3 cards: layout / message / lower third / remote ---------- */
+function stageBlockLabel(block) {
+return t('stageBlock' + block.charAt(0).toUpperCase() + block.slice(1));
+}
+function bindStageV13(main) {
+ensureV13State();
+var host = document.createElement('div');
+host.innerHTML =
+'<div class="card"><h2>' + esc(t('stageMsgTitle')) + '</h2>' +
+'<p class="muted small">' + esc(t('stageMsgHint')) + '</p>' +
+'<input id="stageMsgInput" placeholder="' + esc(t('stageMsgPlaceholder')) + '" value="' + esc(stageMessage) + '">' +
+'<div class="row" style="margin-top:10px"><button class="btn accent" id="stageMsgSendBtn">' + esc(t('stageMsgSend')) + '</button>' +
+'<button class="btn" id="stageMsgClearBtn">' + esc(t('stageMsgClear')) + '</button></div></div>' +
+'<div class="card"><h2>' + esc(t('stageLayoutTitle')) + '</h2>' +
+'<p class="muted small">' + esc(t('stageOrderHint')) + '</p><div id="stageLayoutList"></div>' +
+'<div class="row"><div class="grow"><label for="stageYellow">' + esc(t('stageYellowSec')) + '</label>' +
+'<input id="stageYellow" type="number" min="0" max="3600"></div>' +
+'<div class="grow"><label for="stageRed">' + esc(t('stageRedSec')) + '</label>' +
+'<input id="stageRed" type="number" min="0" max="3600"></div></div></div>' +
+'<div class="card"><h2>' + esc(t('lowerTitle')) + '</h2>' +
+'<p class="muted small">' + esc(t('lowerHint')) + '</p>' +
+'<div class="row"><div class="grow"><label for="lowerBgSel">' + esc(t('lowerBg')) + '</label>' +
+'<select id="lowerBgSel"><option value="green">' + esc(t('lowerGreen')) + '</option>' +
+'<option value="blue">' + esc(t('lowerBlue')) + '</option><option value="black">' + esc(t('lowerBlack')) + '</option>' +
+'<option value="white">' + esc(t('lowerWhite')) + '</option></select></div>' +
+'<div class="grow"><label for="lowerLinesSel">' + esc(t('lowerLines')) + '</label>' +
+'<select id="lowerLinesSel"><option>1</option><option>2</option><option>3</option><option>4</option></select></div></div>' +
+'<label for="lowerFont">' + esc(t('lowerFontSize')) + '</label>' +
+'<input id="lowerFont" type="range" min="0.6" max="1.8" step="0.1">' +
+'<label for="lowerBottom">' + esc(t('lowerPosition')) + '</label>' +
+'<input id="lowerBottom" type="range" min="0" max="40" step="1">' +
+'<label class="check"><input type="checkbox" id="lowerTitleChk"> ' + esc(t('lowerShowTitle')) + '</label>' +
+'<div class="row" style="margin-top:10px"><button class="btn primary" id="openLowerBtn">' + esc(t('lowerOpen')) + '</button></div></div>' +
+'<div class="card"><h2>📱 ' + esc(t('remoteTitle')) + '</h2>' +
+'<p class="muted small">' + esc(t('remoteHint')) + '</p>' +
+'<p id="remoteStatus" aria-live="polite"></p>' +
+'<div class="row"><button class="btn primary" id="remoteStartBtn">' + esc(t('remoteStart')) + '</button>' +
+'<button class="btn" id="remoteStopBtn">' + esc(t('remoteStop')) + '</button></div>' +
+'<div id="remotePairBox" style="display:none;margin-top:14px;text-align:center">' +
+'<canvas id="remoteQr" style="max-width:100%;height:auto;background:#fff;border-radius:12px"></canvas>' +
+'<label style="text-align:left">' + esc(t('remoteCopyCode')) + '</label>' +
+'<textarea id="remoteOfferCode" rows="3" readonly></textarea>' +
+'<div class="row" style="margin-top:8px"><button class="btn small" id="remoteCopyBtn">' + esc(t('remoteCopyCode')) + '</button></div>' +
+'<label style="text-align:left" for="remoteAnswerCode">' + esc(t('remoteAnswerLabel')) + '</label>' +
+'<textarea id="remoteAnswerCode" rows="3"></textarea>' +
+'<div class="row" style="margin-top:8px"><button class="btn accent" id="remoteConnectBtn">' + esc(t('remoteConnectBtn')) + '</button></div></div></div>';
+var pvCard = $('#pvScreen', main);
+pvCard = pvCard ? pvCard.closest('.card') : null;
+if (pvCard && pvCard.parentNode) pvCard.parentNode.insertBefore(host, pvCard);
+else main.appendChild(host);
+$('#stageMsgSendBtn', main).onclick = function () {
+stageMessage = $('#stageMsgInput', main).value.trim();
+broadcastStage(); toast(t('done'));
+};
+$('#stageMsgClearBtn', main).onclick = function () {
+stageMessage = ''; $('#stageMsgInput', main).value = '';
+broadcastStage();
+};
+function renderLayoutList() {
+var layout = state.stageLayout;
+$('#stageLayoutList', main).innerHTML = layout.order.map(function (block, i) {
+return '<div class="list-item"><label class="check grow" style="margin:0">' +
+'<input type="checkbox" data-stage-show="' + block + '"' + (layout.show[block] ? ' checked' : '') + '> ' +
+esc(stageBlockLabel(block)) + '</label>' +
+'<button class="btn small" data-stage-up="' + i + '" aria-label="up">▲</button>' +
+'<button class="btn small" data-stage-down="' + i + '" aria-label="down">▼</button></div>';
+}).join('');
+$$('[data-stage-show]', main).forEach(function (n) {
+n.onchange = function () {
+state.stageLayout.show[n.getAttribute('data-stage-show')] = n.checked;
+state.stageLayout = C.normalizeStageLayout(state.stageLayout);
+save(); broadcastStage();
+};
+});
+$$('[data-stage-up]', main).forEach(function (b) {
+b.onclick = function () {
+var i = +b.getAttribute('data-stage-up');
+if (i > 0) {
+state.stageLayout.order = C.moveItem(state.stageLayout.order, i, i - 1);
+save(); broadcastStage(); renderLayoutList();
+}
+};
+});
+$$('[data-stage-down]', main).forEach(function (b) {
+b.onclick = function () {
+var i = +b.getAttribute('data-stage-down');
+if (i < state.stageLayout.order.length - 1) {
+state.stageLayout.order = C.moveItem(state.stageLayout.order, i, i + 1);
+save(); broadcastStage(); renderLayoutList();
+}
+};
+});
+}
+renderLayoutList();
+$('#stageYellow', main).value = state.stageLayout.yellowSec;
+$('#stageRed', main).value = state.stageLayout.redSec;
+function saveThresholds() {
+state.stageLayout.yellowSec = +$('#stageYellow', main).value || 0;
+state.stageLayout.redSec = +$('#stageRed', main).value || 0;
+state.stageLayout = C.normalizeStageLayout(state.stageLayout);
+save(); broadcastStage();
+}
+$('#stageYellow', main).addEventListener('change', saveThresholds);
+$('#stageRed', main).addEventListener('change', saveThresholds);
+var lower = state.lowerThird;
+$('#lowerBgSel', main).value = lower.bg;
+$('#lowerLinesSel', main).value = String(lower.lines);
+$('#lowerFont', main).value = lower.fontScale;
+$('#lowerBottom', main).value = lower.bottom;
+$('#lowerTitleChk', main).checked = !!lower.showTitle;
+function saveLower() {
+state.lowerThird = {
+bg: $('#lowerBgSel', main).value,
+lines: +$('#lowerLinesSel', main).value || 2,
+fontScale: +$('#lowerFont', main).value || 1,
+bottom: +$('#lowerBottom', main).value || 0,
+showTitle: $('#lowerTitleChk', main).checked
+};
+save(); broadcastStage();
+}
+['lowerBgSel', 'lowerLinesSel', 'lowerFont', 'lowerBottom', 'lowerTitleChk'].forEach(function (id) {
+$('#' + id, main).addEventListener('input', saveLower);
+$('#' + id, main).addEventListener('change', saveLower);
+});
+$('#openLowerBtn', main).onclick = function () {
+window.open('lower.html', 'wlhk-lower', 'width=1280,height=720');
+setTimeout(broadcastStage, 600);
+};
+setRemoteStatus(remoteStatus, main);
+if (remotePc) $('#remotePairBox', main).style.display = 'block';
+$('#remoteStartBtn', main).onclick = function () { startRemotePairing(main); };
+$('#remoteStopBtn', main).onclick = function () { stopRemote(main); };
+$('#remoteConnectBtn', main).onclick = function () { connectRemoteAnswer(main); };
+$('#remoteCopyBtn', main).onclick = function () {
+var ta = $('#remoteOfferCode', main);
+ta.select();
+if (navigator.clipboard) navigator.clipboard.writeText(ta.value).catch(function () {});
+else document.execCommand('copy');
+toast(t('done'));
+};
+}
+
+/* ---------- service item macro editor ---------- */
+var macroEditorIdx = -1;
+function macroParamHTML(step, i) {
+if (step.type === 'overlay' || step.type === 'stageMessage') {
+return '<input class="grow" data-macro-param="' + i + '" placeholder="' + esc(t('macroTextPlaceholder')) +
+'" value="' + esc(step.text || '') + '">';
+}
+if (step.type === 'countdown') {
+return '<label>' + esc(t('macroMinutes')) + ' <input type="number" min="0.1" step="0.5" data-macro-param="' + i +
+'" value="' + (step.minutes || 5) + '" style="width:100px"></label>';
+}
+if (step.type === 'gotoSection') {
+return '<input class="grow" data-macro-param="' + i + '" placeholder="' + esc(t('macroSection')) +
+'" value="' + esc(step.section || '') + '">';
+}
+if (step.type === 'gotoPage') {
+return '<label>' + esc(t('macroPage')) + ' <input type="number" min="1" data-macro-param="' + i +
+'" value="' + (step.page || 1) + '" style="width:100px"></label>';
+}
+if (step.type === 'wait') {
+return '<label>' + esc(t('macroWaitSec')) + ' <input type="number" min="0" max="60" data-macro-param="' + i +
+'" value="' + (step.seconds || 1) + '" style="width:100px"></label>';
+}
+return '';
+}
+function renderMacroEditor(main, svc) {
+var box = $('#macroEditor', main);
+if (!box) return;
+if (macroEditorIdx < 0 || !svc.items[macroEditorIdx]) { box.innerHTML = ''; return; }
+var item = svc.items[macroEditorIdx];
+if (!item.macro || typeof item.macro !== 'object') item.macro = { actions: [], autoRun: false };
+var actions = item.macro.actions || [];
+box.innerHTML = '<div class="card"><h2>⚡ ' + esc(t('macroTitle')) + ' — ' + esc(item.title) + '</h2>' +
+'<p class="muted small">' + esc(t('macroHint')) + '</p>' +
+(actions.length ? actions.map(function (step, i) {
+return '<div class="list-item"><span class="muted">' + (i + 1) + '.</span>' +
+'<select data-macro-type="' + i + '" style="width:auto">' +
+C.MACRO_ACTION_TYPES.map(function (type) {
+return '<option value="' + type + '"' + (step.type === type ? ' selected' : '') + '>' +
+esc(t('macroAction_' + type)) + '</option>';
+}).join('') + '</select>' + macroParamHTML(step, i) +
+'<button class="btn small" data-macro-up="' + i + '">▲</button>' +
+'<button class="btn small" data-macro-down="' + i + '">▼</button>' +
+'<button class="btn small danger" data-macro-del="' + i + '">' + esc(t('delete')) + '</button></div>';
+}).join('') : '<p class="muted">' + esc(t('macroNone')) + '</p>') +
+'<div class="row" style="margin-top:10px"><button class="btn" id="macroAddBtn">＋ ' + esc(t('macroAddAction')) + '</button>' +
+'<label class="check"><input type="checkbox" id="macroAutoChk"' + (item.macro.autoRun ? ' checked' : '') + '> ' +
+esc(t('macroAutoRun')) + '</label>' +
+'<button class="btn accent" id="macroRunBtn">▶ ' + esc(t('macroRun')) + '</button></div></div>';
+function persist() {
+item.macro.actions = C.normalizeMacro(item.macro.actions).actions;
+save(); snapshotService();
+}
+$$('[data-macro-type]', box).forEach(function (sel) {
+sel.onchange = function () {
+var i = +sel.getAttribute('data-macro-type');
+item.macro.actions[i] = { type: sel.value };
+persist(); renderMacroEditor(main, svc);
+};
+});
+$$('[data-macro-param]', box).forEach(function (input) {
+input.addEventListener('change', function () {
+var i = +input.getAttribute('data-macro-param');
+var step = item.macro.actions[i];
+if (!step) return;
+if (step.type === 'countdown') step.minutes = +input.value || 5;
+else if (step.type === 'gotoPage') step.page = +input.value || 1;
+else if (step.type === 'wait') step.seconds = +input.value || 0;
+else if (step.type === 'gotoSection') step.section = input.value;
+else step.text = input.value;
+persist();
+});
+});
+$$('[data-macro-del]', box).forEach(function (b) {
+b.onclick = function () {
+item.macro.actions.splice(+b.getAttribute('data-macro-del'), 1);
+persist(); renderMacroEditor(main, svc);
+};
+});
+$$('[data-macro-up]', box).forEach(function (b) {
+b.onclick = function () {
+var i = +b.getAttribute('data-macro-up');
+if (i > 0) { item.macro.actions = C.moveItem(item.macro.actions, i, i - 1); persist(); renderMacroEditor(main, svc); }
+};
+});
+$$('[data-macro-down]', box).forEach(function (b) {
+b.onclick = function () {
+var i = +b.getAttribute('data-macro-down');
+if (i < item.macro.actions.length - 1) {
+item.macro.actions = C.moveItem(item.macro.actions, i, i + 1); persist(); renderMacroEditor(main, svc);
+}
+};
+});
+$('#macroAddBtn', box).onclick = function () {
+item.macro.actions.push({ type: 'next' });
+persist(); renderMacroEditor(main, svc);
+};
+$('#macroAutoChk', box).onchange = function (e) {
+item.macro.autoRun = e.target.checked;
+persist();
+};
+$('#macroRunBtn', box).onclick = function () { runMacro(item.macro.actions); };
+}
+
 var HELP = {
 'zh-Hant': [
 ['iPad 連投影（AirPlay／HDMI）', 'AirPlay：iPad 同 Apple TV／支援 AirPlay 嘅電視連同一 Wi-Fi → iPad 右上角下拉控制中心 → 螢幕鏡像 → 揀電視 → 返嚟撳「全屏投影」。HDMI：用 USB-C／Lightning 轉 HDMI 線駁投影機，iPad 會鏡像畫面；入投影頁撳全屏。WebApp 限制：瀏覽器唔可以直接控制第二個螢幕，舞台屏要開新視窗手動拖過去；鏡像時 iPad 畫面同投影一樣，唔好喺投影中途開其他 App。'],
@@ -2820,7 +3654,10 @@ var HELP = {
 ['Canva 連結點入？', '匯入中心貼上 Canva 公開檢視連結（分享 → 任何有連結者可檢視）即嵌入投影；嵌入會令設計變公開、需要網絡、翻頁由 Canva 播放器控制。最穩路線：Canva 分享 → 下載 PDF／PNG／MP4 → 匯入本程式，離線可用、解像度自己控制。'],
 ['加入主畫面', 'Safari 開呢頁 → 分享掣 → 加入主畫面。之後全屏開，離線都用到（媒體同資料存喺裝置）。'],
 ['經文點加入？', '經文頁有範本下載、貼上匯入、表格填寫同經文庫。只加入教會已獲授權或公有領域譯本；投影會顯示譯本出處。'],
-['影片播唔到？', 'iPad Safari 以 MP4（H.264＋AAC）最穩。MOV／WebM 視乎編碼；播唔到請轉 MP4 再匯入。HEIC 相片唔支援時轉 JPG。']
+['影片播唔到？', 'iPad Safari 以 MP4（H.264＋AAC）最穩。MOV／WebM 視乎編碼；播唔到請轉 MP4 再匯入。HEIC 相片唔支援時轉 JPG。'],
+['手機遙控點配對？', '進階模式 → 舞台屏 → 手機遙控 → 開始配對出 QR。遙控手機同主機要同一 Wi-Fi；手機掃 QR 入遙控模式，將回應碼貼返主機連接。純 WebRTC 點對點，唔經伺服器，唔同網絡連唔到（唔係雲端遙控）。遙控可轉頁、黑屏／白屏、跳段。'],
+['直播下三分一／舞台屏加強', '舞台屏頁可開下三分一視窗：純色背景（綠／藍／黑／白）加歌詞字幕，俾 OBS 色度鍵疊加；唔係真 alpha 或 NDI。舞台屏版面可自訂次序同開關、倒數剩餘時間變黃／紅、即時訊息只俾台上睇。'],
+['匯入其他平台／巨集／標註', '匯入中心支援 OpenLyrics XML（OpenLP 等）、ProPresenter .pro6／.pro（只抽文字，報告講明還原程度）、EasyWorship .ewsx、OpenLP .oszl；歌庫 .db 要先匯出 XML。程序清單每項可綁動作巨集一撳做晒。投影時撳「標註」用 Pencil／手指圈畫，離開投影自動清除。']
 ],
 'zh-Hans': [
 ['iPad 连投影（AirPlay／HDMI）', 'AirPlay：iPad 与 Apple TV／支援 AirPlay 的电视连同一 Wi-Fi → 控制中心 → 屏幕镜像 → 选电视 → 回来按「全屏投影」。HDMI：用 USB-C／Lightning 转 HDMI 线接投影机。WebApp 限制：浏览器不能直接控制第二屏，舞台屏要开新视窗手动拖过去。'],
@@ -2828,7 +3665,10 @@ var HELP = {
 ['Canva 链接怎样入？', '汇入中心贴上 Canva 公开检视链接（分享 → 任何有链接者可检视）即嵌入投影；嵌入会令设计变公开、需要网络、翻页由 Canva 播放器控制。最稳路线：Canva 分享 → 下载 PDF／PNG／MP4 → 汇入本程式，离线可用。'],
 ['加入主画面', 'Safari 打开本页 → 分享 → 加入主画面。之后全屏开启，离线可用。'],
 ['经文怎样加入？', '经文页有范本下载、贴上汇入、表格填写和经文库。只加入教会已授权或公有领域译本。'],
-['影片播不到？', 'iPad Safari 以 MP4（H.264＋AAC）最稳；播不到请转 MP4。HEIC 不支援时转 JPG。']
+['影片播不到？', 'iPad Safari 以 MP4（H.264＋AAC）最稳；播不到请转 MP4。HEIC 不支援时转 JPG。'],
+['手机遥控怎样配对？', '进阶模式 → 舞台屏 → 手机遥控 → 开始配对出 QR。遥控手机和主机要同一 Wi-Fi；手机扫 QR 入遥控模式，将回应码贴回主机连接。纯 WebRTC 点对点，不经服务器，不同网络连不到（不是云端遥控）。遥控可转页、黑屏／白屏、跳段。'],
+['直播下三分一／舞台屏加强', '舞台屏页可开下三分一视窗：纯色背景（绿／蓝／黑／白）加歌词字幕，给 OBS 色度键叠加；不是真 alpha 或 NDI。舞台屏版面可自订次序和开关、倒数剩余时间变黄／红、即时讯息只给台上看。'],
+['汇入其他平台／巨集／标注', '汇入中心支援 OpenLyrics XML（OpenLP 等）、ProPresenter .pro6／.pro（只抽文字，报告讲明还原程度）、EasyWorship .ewsx、OpenLP .oszl；歌库 .db 要先汇出 XML。程序清单每项可绑动作巨集一按做完。投影时按「标注」用 Pencil／手指圈画，离开投影自动清除。']
 ],
 en: [
 ['Connect iPad to a projector (AirPlay / HDMI)', 'AirPlay: put the iPad and Apple TV / AirPlay TV on the same Wi-Fi → Control Centre → Screen Mirroring → pick the TV → tap Fullscreen project. HDMI: use a USB-C/Lightning to HDMI adapter. Web-app limit: the browser cannot drive a second screen directly; drag the stage window across yourself. While mirroring, the projector shows exactly what the iPad shows.'],
@@ -2836,7 +3676,10 @@ en: [
 ['How do Canva links get in?', 'Paste a public Canva view link (Share → Anyone with the link can view) in the Import centre to embed it for projection; embedding makes the design public, needs internet, and paging is controlled by the Canva player. Most reliable route: Canva Share → Download PDF/PNG/MP4 → import here for offline use and resolution control.'],
 ['Add to Home Screen', 'In Safari: Share → Add to Home Screen. It then opens fullscreen and works offline; media and data stay on the device.'],
 ['Adding scripture', 'The Scripture page has template downloads, paste import, table entry and a verse library. Only add licensed or public-domain translations; the translation is shown on screen.'],
-['Video will not play?', 'MP4 (H.264 + AAC) is most reliable in iPad Safari. Convert other codecs to MP4. Convert HEIC photos to JPG if unsupported.']
+['Video will not play?', 'MP4 (H.264 + AAC) is most reliable in iPad Safari. Convert other codecs to MP4. Convert HEIC photos to JPG if unsupported.'],
+['Pairing the phone remote', 'Advanced mode → Stage → Phone remote → Start pairing to show a QR code. The remote phone and host must share one Wi-Fi network; scan the QR to enter remote mode, then paste the reply code back on the host. Pure peer-to-peer WebRTC with no server — different networks cannot connect (not a cloud remote). The remote can page, black/white out and jump to sections.'],
+['Livestream lower third / stage upgrades', 'The Stage page opens a lower-third window: solid colour (green/blue/black/white) plus lyrics for OBS chroma keying — not true alpha or NDI. Stage layout order and blocks are customisable, the countdown turns yellow/red as time runs low, and instant messages go to the stage only.'],
+['Platform import / macros / annotation', 'The Import centre supports OpenLyrics XML (OpenLP etc.), ProPresenter .pro6/.pro (text only, with a fidelity report), EasyWorship .ewsx and OpenLP .oszl; song .db files must be exported to XML first. Each service item can carry an action macro. While projecting, tap Annotate to draw with Pencil or finger; marks clear when you leave projection.']
 ]};
 function viewHelp(main) {
 var items = HELP[state.lang] || HELP['zh-Hant'];
@@ -3071,6 +3914,19 @@ ok(C.nextCarouselIndex(2, 3, true) === 0 && C.countdownTarget('10:00', new Date(
 ok(typeof loadBibleBook === 'function' && !document.querySelector('script[src*="bible/CUV/PSA"]'), 'bible-lazy-not-preloaded');
 var tpl = C.parseVerseTemplates(VERSE_TEMPLATES['01-經文快速貼上範本.txt']);
 ok(tpl.entries.length === 2, 'verse-template');
+var pairCode = C.encodePairingCode('v=0\r\na=ice-ufrag:Ab1\r\na=ice-pwd:abcdefghijklmnopqrstuv\r\na=fingerprint:sha-256 ' +
+Array(32).fill('AB').join(':') + '\r\na=setup:actpass\r\na=mid:0\r\na=candidate:1 1 udp 1 x.local 9 typ host', 'offer');
+var pairDec = C.decodePairingCode(pairCode);
+ok(pairDec && pairDec.type === 'offer' && pairDec.sdp.indexOf('a=ice-ufrag:Ab1') >= 0, 'pairing-code-roundtrip');
+ok(window.WLQRCode && window.WLQRCode.makeQr(pairCode).getModuleCount() >= 21, 'qr-encoder-local');
+var ol = C.parseOpenLyrics('<song xmlns="http://openlyrics.info/namespace/2009/song"><properties><titles><title>T</title></titles><ccliNo>9</ccliNo></properties><lyrics><verse name="c"><lines>line</lines></verse></lyrics></song>');
+ok(ol.songs.length === 1 && ol.songs[0].ccli === '9' && ol.songs[0].text.indexOf('[副歌]') === 0, 'openlyrics-parse');
+ok(C.normalizeMacro([{ type: 'next' }, { type: 'bogus' }]).actions.length === 1, 'macro-normalize');
+ok(C.normalizeStageLayout({ order: ['next'] }).order[0] === 'next', 'stage-layout-normalize');
+ok(C.countdownAlertLevel(10, 120, 30) === 'red' && C.lowerThirdLines('a\nb\nc', 2).length === 2, 'countdown-alert-lower-third');
+var stroke = C.makeStroke('#fff', 5);
+C.strokeAddPoint(stroke, 0.1, 0.1); C.strokeAddPoint(stroke, 0.2, 0.2);
+ok(C.undoLastStroke([stroke]).length === 0, 'annotation-undo');
 var passed = checks.filter(function (c) { return c[0]; }).length;
 var div = document.createElement('div');
 div.id = 'autotestResult';
@@ -3129,6 +3985,11 @@ return slide;
 suppressHistory = true; setPreview(demoDeck, 0); suppressHistory = false;
 var params = new URLSearchParams(location.search);
 var langParam = params.get('lang');
+if (params.has('remote')) {
+if (['zh-Hant','zh-Hans','en'].indexOf(langParam) >= 0) { state.lang = langParam; applySettings(); }
+renderRemoteMode(params.get('remote') || '');
+return;
+}
 if (['zh-Hant','zh-Hans','en'].indexOf(langParam) >= 0 && langParam !== state.lang) { state.lang = langParam; save(); applySettings(); }
 var demo = params.get('demo');
 if (demo === 'slides') showView('slides');
@@ -3150,9 +4011,23 @@ showView('history');
 else if (demo === 'lyrics') showView('lyrics');
 else if (demo === 'announce') showView('instant');
 else if (demo === 'project') { showView('project'); }
+else if (demo === 'stage') { state.mode = 'advanced'; applyMode(); showView('stage'); }
+else if (demo === 'service') { state.mode = 'advanced'; applyMode(); showView('service'); }
+else if (demo === 'remote') { renderRemoteMode(''); return; }
 else showView('home');
 if (demo === 'projector') { showView('project'); openProjector(); }
 if (demo === 'testpattern') { showView('project'); showSpecial('test'); openProjector(); }
+if (demo === 'annot') {
+showView('project'); openProjector();
+setTimeout(function () {
+setAnnotMode(true);
+var demoStroke = C.makeStroke('#f5c542', 6);
+[[0.18, 0.30], [0.38, 0.20], [0.62, 0.22], [0.82, 0.34], [0.78, 0.52], [0.5, 0.60], [0.24, 0.52], [0.18, 0.30]]
+.forEach(function (pt) { C.strokeAddPoint(demoStroke, pt[0], pt[1]); });
+annotList().push(demoStroke);
+drawAnnotation();
+}, 350);
+}
 if (params.get('autotest') === '1') setTimeout(runAutotest, 400);
 if ('serviceWorker' in navigator && location.protocol.indexOf('http') === 0) {
 navigator.serviceWorker.register('sw.js').catch(function () {});
@@ -3160,7 +4035,7 @@ navigator.serviceWorker.register('sw.js').catch(function () {});
 checkUpdate();
 }
 window.addEventListener('resize', function () {
-if ($('#projector').classList.contains('on')) { layoutProjector(); }
+if ($('#projector').classList.contains('on')) { layoutProjector(); drawAnnotation(); }
 var info = $('#outputInfo');
 if (info) info.textContent = t('outputInfo') + ' · ' + outputInfoText();
 });

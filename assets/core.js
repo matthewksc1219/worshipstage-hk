@@ -332,6 +332,11 @@ if (ext === 'ppt') return 'ppt-old';
 if (/^(mp3|m4a|aac|wav|ogg)$/.test(ext) || mime.indexOf('audio/') === 0) return 'audio';
 if (ext === 'txt' || mime === 'text/plain') return 'txt';
 if (/^(srt|vtt)$/.test(ext)) return 'subtitle';
+if (ext === 'xml') return 'song-xml';
+if (ext === 'pro' || ext === 'pro6') return 'propresenter';
+if (ext === 'ewsx') return 'ewsx';
+if (ext === 'oszl' || ext === 'osj') return 'openlp-service';
+if (ext === 'db' || ext === 'sqlite' || ext === 'sqlite3') return 'song-database';
 return 'unknown';
 }
 function parseTimecode(tc) {
@@ -886,6 +891,624 @@ return h > 0 ? h + ':' + pad(m) + ':' + pad(s) : m + ':' + pad(s);
 }
 
 
+/* ================= v1.3.0: remote pairing, lower third, stage layout,
+   platform song import, macros, annotation model (pure functions) ================= */
+
+/* ---- UTF-8 + base64url (no Buffer / btoa dependency, Node + browser) ---- */
+function utf8Bytes(str) {
+var bytes = [], s = String(str == null ? '' : str);
+for (var i = 0; i < s.length; i++) {
+var c = s.charCodeAt(i);
+if (c < 0x80) bytes.push(c);
+else if (c < 0x800) { bytes.push(0xc0 | (c >> 6), 0x80 | (c & 0x3f)); }
+else if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
+var cp = 0x10000 + ((c - 0xd800) << 10) + (s.charCodeAt(++i) - 0xdc00);
+bytes.push(0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 0x3f), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+} else bytes.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f));
+}
+return bytes;
+}
+function bytesToUtf8(bytes) {
+var out = '', i = 0;
+while (i < bytes.length) {
+var b = bytes[i];
+if (b < 0x80) { out += String.fromCharCode(b); i++; }
+else if ((b & 0xe0) === 0xc0 && i + 1 < bytes.length) {
+out += String.fromCharCode(((b & 0x1f) << 6) | (bytes[i + 1] & 0x3f)); i += 2;
+} else if ((b & 0xf0) === 0xe0 && i + 2 < bytes.length) {
+out += String.fromCharCode(((b & 0x0f) << 12) | ((bytes[i + 1] & 0x3f) << 6) | (bytes[i + 2] & 0x3f)); i += 3;
+} else if ((b & 0xf8) === 0xf0 && i + 3 < bytes.length) {
+var cp = ((b & 0x07) << 18) | ((bytes[i + 1] & 0x3f) << 12) | ((bytes[i + 2] & 0x3f) << 6) | (bytes[i + 3] & 0x3f);
+cp -= 0x10000;
+out += String.fromCharCode(0xd800 + (cp >> 10), 0xdc00 + (cp & 0x3ff)); i += 4;
+} else { out += '�'; i++; }
+}
+return out;
+}
+var B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+function b64urlEncode(str) {
+var bytes = utf8Bytes(str), out = '';
+for (var i = 0; i < bytes.length; i += 3) {
+var a = bytes[i], b = bytes[i + 1], c = bytes[i + 2];
+out += B64[a >> 2] + B64[((a & 3) << 4) | ((b || 0) >> 4)];
+if (b !== undefined) out += B64[((b & 15) << 2) | ((c || 0) >> 6)];
+if (c !== undefined) out += B64[c & 63];
+}
+return out;
+}
+function b64urlDecode(str) {
+var s = String(str || '').replace(/[^A-Za-z0-9\-_]/g, ''), bytes = [], acc = 0, bits = 0;
+for (var i = 0; i < s.length; i++) {
+var v = B64.indexOf(s[i]);
+if (v < 0) continue;
+acc = (acc << 6) | v; bits += 6;
+if (bits >= 8) { bits -= 8; bytes.push((acc >> bits) & 0xff); }
+}
+return bytesToUtf8(bytes);
+}
+
+/* ---- WebRTC pairing code: compact SDP (host candidates only, no server).
+   The code carries only ICE ufrag/pwd, DTLS fingerprint and LAN candidates —
+   no account, no personal data. It is useless after the session ends. ---- */
+function hexToB64url(hex) {
+var bytes = [];
+for (var i = 0; i + 1 < hex.length; i += 2) bytes.push(parseInt(hex.substr(i, 2), 16));
+var out = '';
+for (var j = 0; j < bytes.length; j += 3) {
+var a = bytes[j], b = bytes[j + 1], c = bytes[j + 2];
+out += B64[a >> 2] + B64[((a & 3) << 4) | ((b || 0) >> 4)];
+if (b !== undefined) out += B64[((b & 15) << 2) | ((c || 0) >> 6)];
+if (c !== undefined) out += B64[c & 63];
+}
+return out;
+}
+function b64urlToHex(str) {
+var acc = 0, bits = 0, out = '';
+String(str || '').split('').forEach(function (ch) {
+var v = B64.indexOf(ch);
+if (v < 0) return;
+acc = (acc << 6) | v; bits += 6;
+if (bits >= 8) { bits -= 8; var byte = (acc >> bits) & 0xff; out += (byte < 16 ? '0' : '') + byte.toString(16); }
+});
+return out;
+}
+/* Compact form is a positional array to keep the QR code small:
+   [type, ufrag, pwd, fingerprint(b64), setup, mid, ["addr|port|type|proto", ...]] */
+function compactSdp(sdp, type) {
+var lines = String(sdp || '').split(/\r?\n/);
+var out = [type === 'answer' ? 'a' : 'o', '', '', '', '', '0', []];
+lines.forEach(function (line) {
+var m;
+if ((m = line.match(/^a=ice-ufrag:(.+)$/))) out[1] = m[1].trim();
+else if ((m = line.match(/^a=ice-pwd:(.+)$/))) out[2] = m[1].trim();
+else if ((m = line.match(/^a=fingerprint:sha-256\s+([0-9A-Fa-f:]+)$/))) out[3] = hexToB64url(m[1].replace(/:/g, '').toLowerCase());
+else if ((m = line.match(/^a=setup:(\w+)$/))) out[4] = m[1];
+else if ((m = line.match(/^a=mid:(.+)$/))) out[5] = m[1].trim();
+else if (line.indexOf('a=candidate:') === 0) {
+var tok = line.slice(2).trim().split(/\s+/);
+if (tok.length >= 8 && tok[6] === 'typ') out[6].push([tok[4], tok[5], tok[7], tok[2]].join('|'));
+}
+});
+out[6].sort(function (a, b) {
+var rank = function (x) { return /\|host\|/.test(x) ? 0 : /\|srflx\|/.test(x) ? 1 : 2; };
+return rank(a) - rank(b);
+});
+out[6] = out[6].slice(0, 6);
+return out;
+}
+function expandSdp(compact) {
+if (compact && !Array.isArray(compact) && compact.u) {
+compact = [compact.t, compact.u, compact.p, hexToB64url(compact.f || ''), compact.s, compact.m,
+(compact.c || []).map(function (cand) {
+var tok = String(cand).split(/\s+/);
+return [tok[4], tok[5], tok[7], tok[2]].join('|');
+})];
+}
+if (!Array.isArray(compact) || !compact[1] || !compact[2] || !compact[3]) return null;
+var fp = b64urlToHex(compact[3]).toUpperCase().replace(/(.{2})(?=.)/g, '$1:');
+var setup = compact[4] || (compact[0] === 'a' ? 'active' : 'actpass');
+var sid = 0;
+String(compact[1]).split('').forEach(function (ch) { sid = (sid * 31 + ch.charCodeAt(0)) % 9007199254740991; });
+var lines = [
+'v=0',
+'o=- ' + (sid || 1) + ' 2 IN IP4 127.0.0.1',
+'s=-',
+'t=0 0',
+'a=group:BUNDLE ' + (compact[5] || '0'),
+'a=msid-semantic: WMS',
+'m=application 9 UDP/DTLS/SCTP webrtc-datachannel',
+'c=IN IP4 0.0.0.0',
+'a=ice-ufrag:' + compact[1],
+'a=ice-pwd:' + compact[2],
+'a=ice-options:trickle',
+'a=fingerprint:sha-256 ' + fp,
+'a=setup:' + setup,
+'a=mid:' + (compact[5] || '0'),
+'a=sctp-port:5000',
+'a=max-message-size:262144'
+];
+(compact[6] || []).forEach(function (cand, i) {
+var parts = String(cand).split('|');
+if (parts.length < 3) return;
+lines.push('a=candidate:' + (i + 1) + ' 1 ' + (parts[3] || 'udp') + ' 2113937151 ' +
+parts[0] + ' ' + parts[1] + ' typ ' + parts[2]);
+});
+lines.push('a=end-of-candidates');
+return { type: compact[0] === 'a' ? 'answer' : 'offer', sdp: lines.join('\r\n') + '\r\n' };
+}
+function encodePairingCode(sdp, type) {
+return 'WS1.' + b64urlEncode(JSON.stringify(compactSdp(sdp, type)));
+}
+function decodePairingCode(code) {
+var s = String(code || '').trim();
+var m = s.match(/[?&#](?:remote|code)=([^&\s]+)/);
+if (m) { try { s = decodeURIComponent(m[1]); } catch (e) { s = m[1]; } }
+s = s.replace(/\s+/g, '');
+if (s.indexOf('WS1.') !== 0) return null;
+try {
+var compact = JSON.parse(b64urlDecode(s.slice(4)));
+var expanded = expandSdp(compact);
+if (!expanded) return null;
+expanded.compact = compact;
+return expanded;
+} catch (e) { return null; }
+}
+/* State pushed host -> remote over the data channel. */
+function buildRemoteState(title, slideTexts, sections, idx, overlay, blackout) {
+var texts = slideTexts || [];
+return {
+kind: 'state', title: title || '', idx: idx || 0, total: texts.length,
+current: texts[idx] || '', next: texts[(idx || 0) + 1] || '',
+sections: (sections || []).map(function (x) { return { section: x.section, page: x.page }; }),
+overlay: overlay || '', blackout: blackout || ''
+};
+}
+
+/* ---- lower-third (livestream) text ---- */
+function lowerThirdLines(text, maxLines) {
+var max = Math.max(1, Math.min(4, maxLines || 2));
+return String(text || '').split('\n').map(function (l) { return l.trim(); })
+.filter(function (l) { return l && !/^(black|white|logo|clock|countdown|test|canva)$/.test(l); })
+.slice(0, max);
+}
+
+/* ---- stage screen layout + countdown alert ---- */
+var STAGE_BLOCKS = ['message', 'current', 'chords', 'note', 'next', 'clock', 'countdown'];
+function defaultStageLayout() {
+return {
+order: STAGE_BLOCKS.slice(),
+show: { message: true, current: true, chords: true, note: true, next: true, clock: true, countdown: true },
+yellowSec: 120, redSec: 30
+};
+}
+function normalizeStageLayout(input) {
+var out = defaultStageLayout();
+if (!input || typeof input !== 'object') return out;
+if (Array.isArray(input.order)) {
+var seen = {}, order = [];
+input.order.forEach(function (b) {
+if (STAGE_BLOCKS.indexOf(b) >= 0 && !seen[b]) { seen[b] = 1; order.push(b); }
+});
+STAGE_BLOCKS.forEach(function (b) { if (!seen[b]) order.push(b); });
+out.order = order;
+}
+if (input.show && typeof input.show === 'object') {
+STAGE_BLOCKS.forEach(function (b) {
+if (typeof input.show[b] === 'boolean') out.show[b] = input.show[b];
+});
+}
+var y = +input.yellowSec, r = +input.redSec;
+if (y > 0 && y <= 3600) out.yellowSec = Math.round(y);
+if (r >= 0 && r <= 3600) out.redSec = Math.round(r);
+if (out.redSec > out.yellowSec) out.redSec = out.yellowSec;
+return out;
+}
+function countdownAlertLevel(remainSec, yellowSec, redSec) {
+if (remainSec == null || isNaN(remainSec)) return 'none';
+if (remainSec <= 0) return 'over';
+if (remainSec <= (redSec == null ? 30 : redSec)) return 'red';
+if (remainSec <= (yellowSec == null ? 120 : yellowSec)) return 'yellow';
+return 'normal';
+}
+
+/* ---- XML helpers (regex-based: same code in browser and Node tests) ---- */
+function decodeXmlEntities(s) {
+return String(s == null ? '' : s)
+.replace(/&#x([0-9a-fA-F]+);/g, function (_, h) { return String.fromCharCode(parseInt(h, 16)); })
+.replace(/&#(\d+);/g, function (_, d) { return String.fromCharCode(+d); })
+.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
+.replace(/&apos;/g, "'").replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&');
+}
+function xmlInnerText(xml, keepChords) {
+var s = String(xml || '');
+s = s.replace(/<!--[\s\S]*?-->/g, '');
+s = s.replace(/<chord[^>]*\bname=["']([^"']*)["'][^>]*\/>/gi, keepChords ? '[$1]' : '');
+s = s.replace(/<chord[^>]*\bname=["']([^"']*)["'][^>]*>[\s\S]*?<\/chord>/gi, keepChords ? '[$1]' : '');
+s = s.replace(/<br\s*\/?>/gi, '\n');
+s = s.replace(/<\/(p|div|line)>/gi, '\n');
+s = s.replace(/<[^>]+>/g, '');
+return decodeXmlEntities(s);
+}
+function xmlTagTexts(xml, tag) {
+var out = [], re = new RegExp('<' + tag + '(?:\\s[^>]*)?>([\\s\\S]*?)</' + tag + '>', 'gi'), m;
+while ((m = re.exec(String(xml || '')))) out.push(xmlInnerText(m[1]).trim());
+return out;
+}
+function xmlAttr(tagText, attr) {
+var m = String(tagText || '').match(new RegExp('\\b' + attr + '=["\']([^"\']*)["\']'));
+return m ? decodeXmlEntities(m[1]) : '';
+}
+
+/* ---- OpenLyrics (OpenLP / Quelea / FreeShow export) ---- */
+var OPENLYRICS_SECTIONS = { v: '主歌', c: '副歌', b: '橋段', p: '前副歌', i: '前奏', e: '尾聲', o: '其他', s: '獨唱' };
+function openLyricsSectionLabel(name) {
+var m = String(name || '').trim().match(/^([a-z])(\d*)$/i);
+if (!m) return String(name || '').trim();
+var base = OPENLYRICS_SECTIONS[m[1].toLowerCase()];
+if (!base) return String(name).trim();
+return base + (m[2] ? ' ' + m[2] : '');
+}
+function parseOpenLyrics(xml, fallbackTitle) {
+var report = { format: 'openlyrics', ok: 0, skipped: [], warnings: [] };
+var songs = [];
+var chunks = String(xml || '').split(/<song[\s>]/i).slice(1);
+if (!chunks.length) { report.warnings.push('no-song-element'); return { songs: songs, report: report }; }
+chunks.forEach(function (chunk) {
+var titles = xmlTagTexts(chunk, 'title');
+var authors = xmlTagTexts(chunk, 'author').filter(Boolean);
+var verseOrder = (xmlTagTexts(chunk, 'verseOrder')[0] || '').split(/\s+/).filter(Boolean);
+var verses = {}, verseNames = [];
+var vre = /<verse\b([^>]*)>([\s\S]*?)<\/verse>/gi, vm;
+while ((vm = vre.exec(chunk))) {
+var name = xmlAttr(vm[1], 'name') || ('v' + (verseNames.length + 1));
+var linesBlocks = [];
+var lre = /<lines\b[^>]*>([\s\S]*?)<\/lines>/gi, lm;
+while ((lm = lre.exec(vm[2]))) linesBlocks.push(xmlInnerText(lm[1], true));
+if (!linesBlocks.length) linesBlocks.push(xmlInnerText(vm[2], true));
+var text = linesBlocks.join('\n').split('\n').map(function (l) { return l.replace(/\s+$/, ''); })
+.filter(function (l, i, arr) { return l.trim() || (i > 0 && i < arr.length - 1); }).join('\n').trim();
+if (text) { verses[name] = text; verseNames.push(name); }
+}
+var ordered = [];
+verseOrder.forEach(function (n) { if (verses[n]) ordered.push(n); });
+verseNames.forEach(function (n) { if (ordered.indexOf(n) < 0) ordered.push(n); });
+if (!ordered.length) { report.skipped.push(titles[0] || fallbackTitle || 'untitled'); return; }
+var body = ordered.map(function (n) {
+return '[' + openLyricsSectionLabel(n) + ']\n' + verses[n];
+}).join('\n\n');
+var chordSet = [];
+body.replace(/\[([A-G][^\]]*)\]/g, function (_, inner) {
+inner.trim().split(/\s+/).forEach(function (ch) {
+if (/^[A-G][#b]?(m|maj|min|dim|aug|sus|add)?\d*(\/[A-G][#b]?)?$/.test(ch) && chordSet.indexOf(ch) < 0) chordSet.push(ch);
+});
+return _;
+});
+var tempo = xmlTagTexts(chunk, 'tempo')[0] || '';
+songs.push({
+title: titles[0] || fallbackTitle || '未命名',
+author: authors.join(', '),
+ccli: xmlTagTexts(chunk, 'ccliNo')[0] || '',
+copyright: xmlTagTexts(chunk, 'copyright')[0] || '',
+tags: xmlTagTexts(chunk, 'theme').join(', '),
+key: xmlTagTexts(chunk, 'key')[0] || '',
+bpm: /^\d+$/.test(tempo) ? tempo : '',
+chords: chordSet.join(' '),
+text: body, secondText: '', fav: false
+});
+report.ok++;
+if (!titles[0]) report.warnings.push('no-title');
+if (/<instrumental/i.test(chunk)) report.warnings.push('instrumental-verse-skipped');
+});
+return { songs: songs, report: report };
+}
+
+/* ---- RTF -> plain text (ProPresenter 6 stores RTF, often base64) ---- */
+function rtfToText(rtf) {
+var s = String(rtf || '');
+if (s.indexOf('{\\rtf') < 0) return s.trim();
+var SKIP = { fonttbl: 1, colortbl: 1, stylesheet: 1, info: 1, pict: 1, object: 1,
+themedata: 1, colorschememapping: 1, latentstyles: 1, datastore: 1, generator: 1,
+filetbl: 1, listtable: 1, listoverridetable: 1, rsidtbl: 1, mmathPr: 1, wgrffmtfilter: 1 };
+var out = '', i = 0, stack = [], skipDepth = -1, ucSkip = 1, pendingSkip = 0;
+while (i < s.length) {
+var ch = s[i];
+if (ch === '{') { stack.push(skipDepth); i++; continue; }
+if (ch === '}') { skipDepth = stack.pop(); if (skipDepth === undefined) skipDepth = -1; i++; continue; }
+if (ch === '\\') {
+var rest = s.slice(i + 1);
+var m = rest.match(/^([a-zA-Z]+)(-?\d+)? ?/);
+if (rest[0] === '*') { if (skipDepth < 0) skipDepth = stack.length; i += 2; continue; }
+if (rest[0] === "'" && /^[0-9a-fA-F]{2}/.test(rest.slice(1, 3))) {
+if (skipDepth < 0 && pendingSkip === 0) out += String.fromCharCode(parseInt(rest.slice(1, 3), 16));
+else if (pendingSkip > 0) pendingSkip--;
+i += 4; continue;
+}
+if (!m) { /* escaped \{ \} \\ or symbol */
+if (skipDepth < 0 && (rest[0] === '{' || rest[0] === '}' || rest[0] === '\\')) out += rest[0];
+i += 2; continue;
+}
+var word = m[1], arg = m[2] !== undefined ? +m[2] : null;
+i += 1 + m[0].length;
+if (SKIP[word] && skipDepth < 0) { skipDepth = stack.length; continue; }
+if (skipDepth >= 0) continue;
+if (word === 'par' || word === 'line' || word === 'row') out += '\n';
+else if (word === 'tab') out += ' ';
+else if (word === 'uc') ucSkip = arg || 0;
+else if (word === 'u' && arg !== null) {
+var code = arg < 0 ? arg + 65536 : arg;
+out += String.fromCharCode(code);
+pendingSkip = ucSkip;
+}
+continue;
+}
+if (skipDepth < 0 && ch !== '\r' && ch !== '\n') {
+if (pendingSkip > 0) pendingSkip--;
+else out += ch;
+}
+i++;
+}
+return out.split('\n').map(function (l) { return l.replace(/\s+/g, ' ').trim(); })
+.filter(function (l, idx, arr) { return l || (idx > 0 && arr[idx - 1]); }).join('\n').trim();
+}
+function base64ToLatin1(b64) {
+var s = String(b64 || '').replace(/[^A-Za-z0-9+/=]/g, ''), out = '', acc = 0, bits = 0;
+var alpha = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+for (var i = 0; i < s.length; i++) {
+if (s[i] === '=') break;
+var v = alpha.indexOf(s[i]);
+if (v < 0) continue;
+acc = (acc << 6) | v; bits += 6;
+if (bits >= 8) { bits -= 8; out += String.fromCharCode((acc >> bits) & 0xff); }
+}
+return out;
+}
+
+/* ---- ProPresenter .pro6 (XML + base64 RTF) and .pro (v7 protobuf) ---- */
+function parsePro6(xml, fallbackTitle) {
+var report = { format: 'pro6-xml', ok: 0, skipped: [], warnings: [] };
+var rootTag = (String(xml).match(/<RVPresentationDocument[^>]*>/) || [''])[0];
+var title = xmlAttr(rootTag, 'CCLISongTitle') || fallbackTitle || '未命名';
+var slides = [];
+var chunks = String(xml).split(/<RVDisplaySlide\b/).slice(1);
+chunks.forEach(function (chunk) {
+var label = xmlAttr(chunk.slice(0, 400), 'label');
+var texts = [];
+var re = /<NSString[^>]*rvXMLIvarName=["']RTFData["'][^>]*>([\s\S]*?)<\/NSString>/gi, m;
+while ((m = re.exec(chunk))) {
+var raw = base64ToLatin1(m[1]);
+var text = rtfToText(raw);
+if (text) texts.push(text);
+}
+if (texts.length) slides.push({ label: label || '', text: texts.join('\n') });
+else report.skipped.push(label || 'slide-' + (slides.length + report.skipped.length + 1));
+});
+report.ok = slides.length;
+if (!slides.length) report.warnings.push('no-text-slides');
+report.warnings.push('layout-media-not-imported');
+return {
+title: title,
+author: xmlAttr(rootTag, 'CCLIArtistCredits') || '',
+ccli: xmlAttr(rootTag, 'CCLISongNumber') || '',
+slides: slides, report: report
+};
+}
+function readVarint(bytes, pos) {
+var result = 0, shift = 0;
+while (pos < bytes.length && shift < 56) {
+var b = bytes[pos++];
+result += (b & 0x7f) * Math.pow(2, shift);
+if (!(b & 0x80)) return { value: result, pos: pos };
+shift += 7;
+}
+return null;
+}
+function printableRatio(bytes) {
+if (!bytes.length) return 0;
+var good = 0;
+for (var i = 0; i < bytes.length; i++) {
+var b = bytes[i];
+if (b === 9 || b === 10 || b === 13 || (b >= 32 && b !== 127)) good++;
+}
+return good / bytes.length;
+}
+function extractProtobufStrings(bytes, depth, out, budget) {
+depth = depth || 0; out = out || []; budget = budget || { n: 4000 };
+if (depth > 6 || budget.n <= 0) return out;
+var pos = 0;
+while (pos < bytes.length && budget.n > 0) {
+var tag = readVarint(bytes, pos);
+if (!tag || tag.value === 0) break;
+pos = tag.pos;
+var wire = tag.value % 8;
+if (wire === 0) {
+var v = readVarint(bytes, pos);
+if (!v) break;
+pos = v.pos;
+} else if (wire === 2) {
+var len = readVarint(bytes, pos);
+if (!len || len.pos + len.value > bytes.length) break;
+pos = len.pos;
+var field = bytes.slice(pos, pos + len.value);
+pos += len.value;
+budget.n--;
+if (field.length >= 2 && printableRatio(field) > 0.92) {
+var text = bytesToUtf8(field);
+if (text.indexOf('�') < 0 && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)) out.push(text);
+}
+if (field.length >= 4) extractProtobufStrings(field, depth + 1, out, budget);
+} else if (wire === 1) pos += 8;
+else if (wire === 5) pos += 4;
+else break;
+}
+return out;
+}
+var PRO_JUNK_RE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|https?:\/\/\S+|[A-Za-z0-9+/=]{40,}|[0-9a-f]{24,}|(Helvetica|Arial|Times|PingFang|Microsoft|Verdana|Georgia|Courier|Symbol|Zapf)[\w -]*|.*\.(png|jpg|jpeg|mov|mp4|mp3|wav|ttf|otf))$/i;
+function parseProPresenter(input, fallbackTitle) {
+if (typeof input === 'string') {
+if (/<RVPresentationDocument/i.test(input)) return parsePro6(input, fallbackTitle);
+input = utf8Bytes(input);
+}
+var bytes = [];
+if (input && typeof input.length === 'number') {
+for (var i = 0; i < input.length; i++) bytes.push(input[i] & 0xff);
+}
+var head = bytesToUtf8(bytes.slice(0, 4096));
+if (/<RVPresentationDocument/i.test(head)) return parsePro6(bytesToUtf8(bytes), fallbackTitle);
+var report = { format: 'pro-protobuf', ok: 0, skipped: [], warnings: ['protobuf-best-effort', 'layout-media-not-imported'] };
+var strings = extractProtobufStrings(bytes);
+var seen = {}, blocks = [];
+strings.forEach(function (raw) {
+var text = raw.indexOf('{\\rtf') >= 0 ? rtfToText(raw) : raw.replace(/\r\n/g, '\n').trim();
+if (!text || text.length < 2) return;
+if (PRO_JUNK_RE.test(text)) return;
+if (!/[\s一-鿿]/.test(text) && text.length < 12) return; /* ids / enum names */
+if (seen[text]) return;
+seen[text] = 1;
+blocks.push(text);
+});
+/* Merge consecutive short lines into slide-sized blocks (heuristic only). */
+var slides = [], cur = [];
+blocks.forEach(function (block) {
+if (block.indexOf('\n') >= 0 || block.length > 60) {
+if (cur.length) { slides.push({ label: '', text: cur.join('\n') }); cur = []; }
+slides.push({ label: '', text: block });
+} else {
+cur.push(block);
+if (cur.length >= 4) { slides.push({ label: '', text: cur.join('\n') }); cur = []; }
+}
+});
+if (cur.length) slides.push({ label: '', text: cur.join('\n') });
+report.ok = slides.length;
+report.stringsFound = strings.length;
+if (!slides.length) report.warnings.push('no-readable-text');
+return { title: fallbackTitle || '未命名', author: '', ccli: '', slides: slides, report: report };
+}
+
+/* ---- EasyWorship .ewsx XML entries / generic song XML ---- */
+function parseEasyWorshipXml(xml, fallbackTitle) {
+var report = { format: 'easyworship-xml', ok: 0, skipped: [], warnings: [] };
+var songs = [];
+var s = String(xml || '');
+var songChunks = s.split(/<song\b/i).slice(1);
+if (!songChunks.length) songChunks = [s];
+songChunks.forEach(function (chunk) {
+var title = xmlTagTexts(chunk, 'title')[0] || xmlAttr(chunk.slice(0, 300), 'title') || fallbackTitle || '未命名';
+var author = xmlTagTexts(chunk, 'author')[0] || xmlTagTexts(chunk, 'artist')[0] || '';
+var sections = [];
+var vre = /<(verse|slide|section)\b([^>]*)>([\s\S]*?)<\/\1>/gi, vm, found = false;
+while ((vm = vre.exec(chunk))) {
+found = true;
+var label = xmlAttr(vm[2], 'name') || xmlAttr(vm[2], 'label') || xmlAttr(vm[2], 'title');
+var inner = xmlTagTexts(vm[3], 'text')[0] || xmlTagTexts(vm[3], 'lyrics')[0] || xmlInnerText(vm[3], true);
+inner = inner.split('\n').map(function (l) { return l.trim(); }).filter(Boolean).join('\n');
+if (inner) sections.push((label ? '[' + label + ']\n' : '') + inner);
+}
+if (!found) {
+var body = xmlTagTexts(chunk, 'lyrics')[0] || xmlTagTexts(chunk, 'text')[0] || '';
+if (body.trim()) sections.push(body.trim());
+}
+if (!sections.length) { report.skipped.push(title); return; }
+songs.push({
+title: title, author: author, ccli: xmlTagTexts(chunk, 'ccli')[0] || '',
+copyright: xmlTagTexts(chunk, 'copyright')[0] || '', tags: '', key: '', bpm: '', chords: '',
+text: sections.join('\n\n'), secondText: '', fav: false
+});
+report.ok++;
+});
+if (!songs.length) report.warnings.push('no-song-text');
+return { songs: songs, report: report };
+}
+/* OpenLP service file (.oszl zip contains .osj JSON) */
+function parseOpenLpServiceJson(jsonText, fallbackTitle) {
+var report = { format: 'openlp-service', ok: 0, skipped: [], warnings: [] };
+var songs = [];
+var data;
+try { data = JSON.parse(jsonText); } catch (e) {
+report.warnings.push('invalid-json');
+return { songs: songs, report: report };
+}
+var items = Array.isArray(data) ? data : (data.items || []);
+items.forEach(function (item) {
+var header = item.header || {};
+var title = header.title || item.title || fallbackTitle || '未命名';
+var slidesData = item.data || item.slides || [];
+var texts = [];
+if (Array.isArray(slidesData)) {
+slidesData.forEach(function (sl) {
+var text = typeof sl === 'string' ? sl : (sl.text || sl.raw_slide || '');
+text = String(text).replace(/<[^>]+>/g, '').trim();
+if (text) texts.push(text);
+});
+}
+if (!texts.length) { report.skipped.push(title); return; }
+songs.push({
+title: title, author: (header.authors || []).join(', ') || header.author || '',
+ccli: header.ccli_number || '', copyright: header.copyright || '', tags: '', key: '', bpm: '', chords: '',
+text: texts.join('\n\n'), secondText: '', fav: false
+});
+report.ok++;
+});
+return { songs: songs, report: report };
+}
+function detectSongImport(name, headText) {
+var ext = String(name || '').toLowerCase().split('.').pop();
+var head = String(headText || '').slice(0, 2000);
+if (ext === 'xml' || /<song[\s>]/i.test(head)) {
+if (/openlyrics/i.test(head) || /<verse\s+name=/i.test(head) || /<ccliNo>/i.test(head)) {
+return { format: 'openlyrics', supported: true };
+}
+return { format: 'easyworship-xml', supported: true };
+}
+if (ext === 'pro6' || /<RVPresentationDocument/i.test(head)) return { format: 'pro6-xml', supported: true };
+if (ext === 'pro') return { format: 'pro-protobuf', supported: true };
+if (ext === 'ewsx') return { format: 'ewsx-zip', supported: true };
+if (ext === 'oszl' || ext === 'osj') return { format: 'openlp-service', supported: true };
+if (ext === 'db' || ext === 'sqlite' || ext === 'sqlite3') {
+return { format: 'song-database', supported: false, reason: 'database-export-first' };
+}
+if (ext === 'txt') return { format: 'song-txt', supported: true };
+return { format: 'unknown', supported: false, reason: 'unknown-format' };
+}
+
+/* ---- macros: one tap runs a validated action list ---- */
+var MACRO_ACTION_TYPES = ['next', 'prev', 'black', 'white', 'logo', 'overlay', 'clearOverlay',
+'countdown', 'gotoSection', 'gotoPage', 'playVideo', 'stageMessage', 'clearStageMessage', 'wait'];
+function normalizeMacro(actions) {
+var out = [], skipped = 0;
+(actions || []).forEach(function (a) {
+if (!a || MACRO_ACTION_TYPES.indexOf(a.type) < 0) { skipped++; return; }
+var step = { type: a.type };
+if (a.type === 'overlay' || a.type === 'stageMessage') {
+step.text = String(a.text || '').slice(0, 200);
+if (!step.text) { skipped++; return; }
+}
+if (a.type === 'countdown') step.minutes = Math.max(0.1, Math.min(180, +a.minutes || 5));
+if (a.type === 'gotoSection') {
+step.section = String(a.section || '').slice(0, 60);
+if (!step.section) { skipped++; return; }
+}
+if (a.type === 'gotoPage') step.page = Math.max(1, Math.min(999, Math.round(+a.page || 1)));
+if (a.type === 'wait') step.seconds = Math.max(0, Math.min(60, +a.seconds || 0));
+out.push(step);
+});
+return { actions: out, skipped: skipped };
+}
+
+/* ---- annotation strokes (normalized 0..1 coordinates, never saved) ---- */
+function makeStroke(color, width) {
+return { color: color || '#f5c542', width: Math.max(1, Math.min(24, +width || 5)), points: [] };
+}
+function strokeAddPoint(stroke, x, y) {
+var px = Math.max(0, Math.min(1, +x || 0)), py = Math.max(0, Math.min(1, +y || 0));
+var last = stroke.points[stroke.points.length - 1];
+if (last && Math.abs(last[0] - px) < 0.0015 && Math.abs(last[1] - py) < 0.0015) return stroke;
+stroke.points.push([px, py]);
+return stroke;
+}
+function undoLastStroke(strokes) {
+return (strokes || []).slice(0, -1);
+}
+
 return {
 BOOKS: BOOKS, findBook: findBook, parseReference: parseReference,
 paginateVerses: paginateVerses, paginateLyrics: paginateLyrics,
@@ -908,6 +1531,18 @@ transposeChord: transposeChord, transposeChords: transposeChords, extractChords:
 capoKey: capoKey, soundingKey: soundingKey, transposeKey: transposeKey,
 sectionFirstPages: sectionFirstPages, copyrightLine: copyrightLine,
 addCcliLog: addCcliLog, ccliCsv: ccliCsv, countdownTarget: countdownTarget,
-nextCarouselIndex: nextCarouselIndex, formatHMS: formatHMS
+nextCarouselIndex: nextCarouselIndex, formatHMS: formatHMS,
+b64urlEncode: b64urlEncode, b64urlDecode: b64urlDecode,
+compactSdp: compactSdp, expandSdp: expandSdp,
+encodePairingCode: encodePairingCode, decodePairingCode: decodePairingCode,
+buildRemoteState: buildRemoteState, lowerThirdLines: lowerThirdLines,
+STAGE_BLOCKS: STAGE_BLOCKS, defaultStageLayout: defaultStageLayout,
+normalizeStageLayout: normalizeStageLayout, countdownAlertLevel: countdownAlertLevel,
+decodeXmlEntities: decodeXmlEntities, openLyricsSectionLabel: openLyricsSectionLabel,
+parseOpenLyrics: parseOpenLyrics, rtfToText: rtfToText, base64ToLatin1: base64ToLatin1,
+parseProPresenter: parseProPresenter, parseEasyWorshipXml: parseEasyWorshipXml,
+parseOpenLpServiceJson: parseOpenLpServiceJson, detectSongImport: detectSongImport,
+MACRO_ACTION_TYPES: MACRO_ACTION_TYPES, normalizeMacro: normalizeMacro,
+makeStroke: makeStroke, strokeAddPoint: strokeAddPoint, undoLastStroke: undoLastStroke
 };
 });
