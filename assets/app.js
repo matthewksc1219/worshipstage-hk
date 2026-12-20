@@ -1,8 +1,8 @@
-/* WorshipStage HK v1.1.0 — iPad-first church projection. Local-first, no ads, no tracking. */
+/* WorshipStage HK v1.2.0 — iPad-first church projection. Local-first, no ads, no tracking. */
 (function () {
 'use strict';
 var C = window.WLCore, I18N = window.WLI18n, BIBLE = window.WLBible;
-var VERSION = '1.1.0';
+var VERSION = '1.2.0';
 var $ = function (s, r) { return (r || document).querySelector(s); };
 var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
@@ -15,6 +15,7 @@ layout: 'full', transition: 'fade',
 layers: { bg: true, text: true, overlay: true, logo: false },
 songs: [], favVerses: [], recentVerses: [], importedVerses: {}, importedLabel: '',
 services: [], currentServiceId: '', media: [], themes: [], history: [], snapshots: { service: [], editor: [] },
+ccliLog: [], carousel: { items: [], seconds: 8, loop: true, musicId: '' }, countdownTo: { time: '', autoNext: true },
 editorDeck: null, aiSlots: [
 { provider: 'ollama', endpoint: 'http://localhost:11434/v1', model: '', key: '' },
 { provider: 'lmstudio', endpoint: 'http://localhost:1234/v1', model: '', key: '' },
@@ -101,6 +102,13 @@ data: C.sanitizeForStorage(JSON.parse(JSON.stringify(deck)))
 save();
 }
 ensureHistoryState();
+function ensureV12State() {
+if (!Array.isArray(state.ccliLog)) state.ccliLog = [];
+if (!state.carousel || typeof state.carousel !== 'object') state.carousel = { items: [], seconds: 8, loop: true, musicId: '' };
+if (!Array.isArray(state.carousel.items)) state.carousel.items = [];
+if (!state.countdownTo || typeof state.countdownTo !== 'object') state.countdownTo = { time: '', autoNext: true };
+}
+ensureV12State();
 
 /* ---------- IndexedDB media ---------- */
 var mediaUrls = {};
@@ -161,7 +169,7 @@ function takeLive() {
 liveDeck = JSON.parse(JSON.stringify(previewDeck));
 liveIdx = previewIdx;
 var s = liveDeck.slides[liveIdx];
-if (s && s.special === 'countdown') countdownEnd = Date.now() + (s.seconds || 300) * 1000;
+if (s && s.special === 'countdown') { countdownEnd = s.targetTime || (Date.now() + (s.seconds || 300) * 1000); if (s.targetTime && Date.now() < s.targetTime) countdownAutoDone = false; }
 broadcastStage();
 renderPreviewLive();
 if ($('#projector').classList.contains('on')) renderProjector();
@@ -172,7 +180,20 @@ if (slide.special === 'canva') return slide.note || 'Canva';
 if (slide.special) return slide.special;
 return slide.elements.filter(function (e) { return e.type === 'text'; }).map(function (e) { return e.text; }).join('\n');
 }
+function todayStr() {
+var d = new Date();
+var pad = function (n) { return (n < 10 ? '0' : '') + n; };
+return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+}
+function logCcliIfLyrics() {
+ensureV12State();
+var song = liveDeck && liveDeck.song;
+if (!liveDeck || liveDeck.kind !== 'lyrics' || !song || !song.title) return;
+var next = C.addCcliLog(state.ccliLog, { date: todayStr(), title: song.title, author: song.author || '', ccli: song.ccli || '' });
+if (next.length !== state.ccliLog.length) { state.ccliLog = next; save(); }
+}
 function broadcastStage() {
+logCcliIfLyrics();
 if (!channel) return;
 var cur = liveDeck.slides[liveIdx], nxt = liveDeck.slides[liveIdx + 1];
 channel.postMessage({
@@ -210,7 +231,8 @@ if (!slide) return '<div class="slide-inner" style="background:#000"></div>';
 if (slide.special === 'black') return '<div class="slide-inner" style="background:#000"></div>';
 if (slide.special === 'white') return '<div class="slide-inner" style="background:#fff"></div>';
 if (slide.special === 'logo') return '<div class="slide-inner" style="' + bgStyle(slide.bg) + ';display:flex;align-items:center;justify-content:center"><img src="icon-512.png" alt="" style="width:34%;border-radius:12%"></div>';
-if (slide.special === 'countdown') return '<div class="slide-inner" style="' + bgStyle(slide.bg) + '"><div class="big-center" data-countdown>--:--</div></div>';
+if (slide.special === 'countdown') return '<div class="slide-inner" style="' + bgStyle(slide.bg) + '"><div class="big-center" data-countdown>--:--</div>' +
+(slide.targetLabel ? '<div style="position:absolute;left:0;right:0;bottom:8%;text-align:center;font-size:4.5cqh;font-weight:700;color:#fff;text-shadow:0 2px 10px #000">' + esc(slide.targetLabel) + '</div>' : '') + '</div>';
 if (slide.special === 'test') return testPatternHTML();
 if (slide.special === 'canva') {
 var cp = C.parseCanvaUrl(slide.canvaUrl || '');
@@ -381,6 +403,7 @@ main.appendChild(el(
 '<button class="entry" data-go="slides">🖼 ' + esc(t('homeSlides')) + '<span class="sub">16:9 · 4:3</span></button>' +
 '<button class="entry" data-go="import">🎬 ' + esc(t('navImport')) + '<span class="sub">MP4 · JPG · PDF</span></button>' +
 '<button class="entry" data-go="instant">💬 ' + esc(t('homeInstant')) + '</button>' +
+'<button class="entry" data-go="instant">📣 ' + esc(t('homeAnnounce')) + '<span class="sub">' + esc(t('navAnnounce')) + '</span></button>' +
 '<button class="entry" data-go="history">🕘 ' + esc(t('homeHistory')) + '<span class="sub">30 · 10</span></button>' +
 '<button class="entry gold" data-go="project">⛶ ' + esc(t('homeProject')) + '</button>' +
 '</div>' +
@@ -394,7 +417,7 @@ var q = e.target.value.trim().toLowerCase();
 var box = $('#searchResults', main);
 if (!q) { box.innerHTML = ''; return; }
 var hits = [];
-state.songs.forEach(function (s, i) { if ((s.title + s.text).toLowerCase().indexOf(q) >= 0) hits.push({ label: '🎵 ' + s.title, go: function () { loadSong(i); showView('lyrics'); } }); });
+state.songs.forEach(function (s, i) { if (C.songMatches(s, q, '', '')) hits.push({ label: '🎵 ' + s.title, go: function () { loadSong(i); showView('lyrics'); } }); });
 state.favVerses.concat(state.recentVerses).forEach(function (r) { if (r.toLowerCase().indexOf(q) >= 0) hits.push({ label: '📖 ' + r, go: function () { showView('scripture'); setTimeout(function () { var i = $('#refInput'); if (i) { i.value = r; lookupScripture(); } }, 30); } }); });
 if (state.editorDeck) state.editorDeck.slides.forEach(function (s, i) { if (slideText(s).toLowerCase().indexOf(q) >= 0) hits.push({ label: '🖼 Slide ' + (i + 1) + ' ' + slideText(s).split('\n')[0].slice(0, 24), go: function () { showView('slides'); } }); });
 state.media.forEach(function (m) { if (m.name.toLowerCase().indexOf(q) >= 0) hits.push({ label: '🎬 ' + m.name, go: function () { if (state.mode === 'simple') { state.mode = 'advanced'; applyMode(); } showView('media'); } }); });
@@ -403,38 +426,67 @@ $$('[data-hit]', box).forEach(function (b) { b.onclick = function () { hits[+b.g
 });
 }
 
-/* ---------- scripture ---------- */
+/* ---------- scripture (full Bible, lazy per-book load) ---------- */
 var curVerses = [], curRef = null, curTranslation = 'CUV';
-function verseSource(translation) {
-if (translation === 'IMPORTED') return state.importedVerses;
-return BIBLE.DEMO[translation] || {};
+var bibleBooks = { CUV: {}, WEB: {} }, bibleLoading = {};
+window.__BIBLE_BOOK__ = function (tr, book, data) {
+if (!bibleBooks[tr]) bibleBooks[tr] = {};
+bibleBooks[tr][book] = data;
+};
+function loadBibleBook(tr, bookId) {
+if (bibleBooks[tr] && bibleBooks[tr][bookId]) return Promise.resolve(bibleBooks[tr][bookId]);
+var key = tr + '/' + bookId;
+if (bibleLoading[key]) return bibleLoading[key];
+bibleLoading[key] = new Promise(function (resolve) {
+var script = document.createElement('script');
+script.src = 'bible/' + tr + '/' + bookId + '.js';
+script.onload = function () { resolve((bibleBooks[tr] || {})[bookId] || null); };
+script.onerror = function () { delete bibleLoading[key]; resolve(null); };
+document.head.appendChild(script);
+});
+return bibleLoading[key];
 }
-function lookupScripture() {
+function demoVerses(tr, ref) {
+var src = BIBLE.DEMO[tr] || {};
+var out = [];
+for (var ch = ref.chapter; ch <= ref.endChapter; ch++) {
+var chapterData = src[ref.bookId + ' ' + ch] || {};
+Object.keys(chapterData).map(Number).sort(function (a, b) { return a - b; }).forEach(function (n) {
+if (ref.wholeChapter || (n >= ref.verseStart && n <= ref.verseEnd)) out.push({ n: n, chapter: ch, text: chapterData[n] });
+});
+}
+return out;
+}
+async function lookupScripture() {
 var input = $('#refInput'); if (!input) return;
 var ref = C.parseReference(input.value);
 var msg = $('#refMsg');
-if (!ref) { msg.innerHTML = '<div class="notice error-box">' + esc(t('refInvalid')) + '</div>'; return; }
-curRef = ref; curTranslation = $('#transSelect').value;
-var src = verseSource(curTranslation);
-var verses = [];
+if (!ref) { if (msg) msg.innerHTML = '<div class="notice error-box">' + esc(t('refInvalid')) + '</div>'; return; }
+curRef = ref; curTranslation = $('#transSelect') ? $('#transSelect').value : 'CUV';
+var verses = [], loadFailed = false;
+if (curTranslation === 'IMPORTED') {
+var src = state.importedVerses;
 for (var ch = ref.chapter; ch <= ref.endChapter; ch++) {
 var chapterData = src[ref.bookId + ' ' + ch] || {};
-var nums = Object.keys(chapterData).map(Number).sort(function (a, b) { return a - b; });
-nums.forEach(function (n) {
+Object.keys(chapterData).map(Number).sort(function (a, b) { return a - b; }).forEach(function (n) {
 if (ref.wholeChapter || (ch === ref.chapter && ch === ref.endChapter && n >= ref.verseStart && n <= ref.verseEnd) ||
 (ch === ref.chapter && ch !== ref.endChapter && n >= ref.verseStart) ||
 (ch === ref.endChapter && ch !== ref.chapter && n <= ref.verseEnd) ||
-(ch > ref.chapter && ch < ref.endChapter)) {
-verses.push({ n: n, chapter: ch, text: chapterData[n] });
-}
+(ch > ref.chapter && ch < ref.endChapter)) verses.push({ n: n, chapter: ch, text: chapterData[n] });
 });
+}
+} else {
+if (msg) msg.innerHTML = '<div class="notice">' + esc(t('loadingBible')) + '</div>';
+var chapters = await loadBibleBook(curTranslation, ref.bookId);
+if (chapters) verses = C.versesFromBook(chapters, ref);
+else { loadFailed = true; verses = demoVerses(curTranslation, ref); }
 }
 curVerses = verses;
 if (!verses.length) {
-msg.innerHTML = '<div class="notice error-box">' + esc(t('refNotFound')) + '</div>';
+if (msg) msg.innerHTML = '<div class="notice error-box">' + esc(t(loadFailed ? 'bibleLoadFail' : 'refNotFound')) + '</div>';
 return;
 }
-msg.innerHTML = '';
+if (msg) msg.innerHTML = '';
 state.recentVerses = [ref.labelZh].concat(state.recentVerses.filter(function (r) { return r !== ref.labelZh; })).slice(0, 12);
 save();
 buildVerseDeck();
@@ -472,6 +524,12 @@ main.appendChild(el(
 BIBLE.TRANSLATIONS.map(function (tr) { return '<option value="' + tr.id + '">' + esc(state.lang === 'en' ? tr.labelEn : tr.labelZh) + '</option>'; }).join('') +
 '</select></div><div class="grow"><label for="versesPerPage">' + esc(t('versesPerPage')) + '</label>' +
 '<select id="versesPerPage"><option>1</option><option>2</option><option>3</option></select></div></div>' +
+'<div class="row"><div class="grow"><label for="bookSelect">' + esc(t('book')) + '</label><select id="bookSelect">' +
+C.BOOKS.map(function (b) { return '<option value="' + b.id + '"' + (b.id === 'JHN' ? ' selected' : '') + '>' + esc(state.lang === 'en' ? b.en : b.zh) + '</option>'; }).join('') +
+'</select></div><div class="grow"><label for="chapterSelect">' + esc(t('chapter')) + '</label><select id="chapterSelect"></select></div>' +
+'<div class="grow"><label for="verseFromSelect">' + esc(t('verseFrom')) + '</label><select id="verseFromSelect"></select></div>' +
+'<div class="grow"><label for="verseToSelect">' + esc(t('verseTo')) + '</label><select id="verseToSelect"></select></div>' +
+'<label class="check"><input type="checkbox" id="wholeChapterCheck"> ' + esc(t('wholeChapterOpt')) + '</label></div>' +
 '<div id="refMsg"></div>' +
 '<div class="row" style="margin-top:12px">' +
 '<button class="btn" id="favBtn">★ ' + esc(t('favourite')) + '</button>' +
@@ -530,6 +588,46 @@ $('#transSelect', main).value = 'IMPORTED';
 lookupScripture();
 });
 };
+function pickerBook() { return C.BOOKS.filter(function (b) { return b.id === $('#bookSelect', main).value; })[0]; }
+function fillChapters(keep) {
+var book = pickerBook(), sel = $('#chapterSelect', main), cur = keep || sel.value || 3;
+sel.innerHTML = '';
+for (var i = 1; i <= book.chapters; i++) sel.innerHTML += '<option' + (i === +cur ? ' selected' : '') + '>' + i + '</option>';
+}
+async function fillVerses(keepFrom, keepTo) {
+var tr = $('#transSelect', main).value;
+var fromSel = $('#verseFromSelect', main), toSel = $('#verseToSelect', main);
+var count = 50;
+if (tr !== 'IMPORTED') {
+var chapters = await loadBibleBook(tr, $('#bookSelect', main).value);
+if (chapters && chapters[+$('#chapterSelect', main).value - 1]) count = chapters[+$('#chapterSelect', main).value - 1].length;
+}
+fromSel.innerHTML = ''; toSel.innerHTML = '';
+for (var i = 1; i <= count; i++) {
+fromSel.innerHTML += '<option' + (i === +(keepFrom || fromSel.value || 16) ? ' selected' : '') + '>' + i + '</option>';
+toSel.innerHTML += '<option' + (i === +(keepTo || toSel.value || keepFrom || 16) ? ' selected' : '') + '>' + i + '</option>';
+}
+}
+function pickerLookup() {
+var book = pickerBook();
+var ref = book.zh + $('#chapterSelect', main).value;
+if (!$('#wholeChapterCheck', main).checked) {
+var from = +$('#verseFromSelect', main).value, to = +$('#verseToSelect', main).value;
+ref += ':' + from + (to > from ? '-' + to : '');
+}
+$('#refInput', main).value = ref;
+lookupScripture();
+}
+$('#bookSelect', main).onchange = async function () { fillChapters(1); await fillVerses(1, 1); pickerLookup(); };
+$('#chapterSelect', main).onchange = async function () { await fillVerses(1, 1); pickerLookup(); };
+$('#verseFromSelect', main).onchange = function () {
+if (+$('#verseToSelect', main).value < +$('#verseFromSelect', main).value) $('#verseToSelect', main).value = $('#verseFromSelect', main).value;
+pickerLookup();
+};
+$('#verseToSelect', main).onchange = pickerLookup;
+$('#wholeChapterCheck', main).onchange = pickerLookup;
+fillChapters(3);
+fillVerses(16, 16);
 bindPreviewLive(main);
 bindVerseTools(main);
 lookupScripture();
@@ -557,27 +655,40 @@ function downloadText(name, text) { return shareOrDownload(name, new Blob([text]
 
 /* ---------- lyrics ---------- */
 var curSongIdx = -1;
+var curTranspose = 0, curCapo = 0;
 function songFromForm(root) {
 return {
 title: $('#songTitle', root).value.trim() || '未命名',
 author: $('#songAuthor', root).value.trim(), ccli: $('#songCcli', root).value.trim(),
 copyright: $('#songCopyright', root).value.trim(),
+tags: $('#songTags', root) ? $('#songTags', root).value.trim() : '',
+key: $('#songKey', root) ? $('#songKey', root).value.trim() : '',
+bpm: $('#songBpm', root) ? $('#songBpm', root).value.trim() : '',
 text: $('#songText', root).value, secondText: $('#songSecond', root).value,
 chords: $('#songChords', root).value, fav: false
 };
 }
-function buildLyricDeck(song, perPage) {
+function stripInlineChords(line) {
+return String(line || '').replace(/\[([A-G][^\]]*)\]/g, function (whole, inner) {
+return inner.trim().split(/\s+/).every(function (x) { return C.transposeChord(x, 0) === x; }) ? '' : whole;
+}).replace(/\s{2,}/g, ' ').trim();
+}
+function buildLyricDeck(song, perPage, transpose) {
+transpose = transpose || 0;
 var lyricSlides = C.paginateLyrics(song.text, song.secondText, perPage);
 var deck = emptyDeck(song.title);
-deck.kind = 'lyrics'; deck.chords = song.chords || '';
-var footer = [song.copyright, song.ccli ? 'CCLI ' + song.ccli : '', song.author].filter(Boolean).join(' · ');
+deck.kind = 'lyrics';
+deck.song = { title: song.title, author: song.author || '', ccli: song.ccli || '' };
+var chordSource = song.chords || C.extractChords(song.text).join(' ');
+deck.chords = chordSource ? C.transposeChords(chordSource, transpose) : '';
+var footer = C.copyrightLine(song);
 deck.slides = lyricSlides.map(function (ls) {
 var slide = C.makeSlide('lyrics');
 slide.bg = { kind: 'inherit' };
-slide.chords = song.chords || '';
+slide.chords = deck.chords;
 slide.note = song.title + (ls.section ? ' [' + ls.section + ']' : '');
 var lines = [];
-ls.lines.forEach(function (l, i) { lines.push(l); if (ls.second[i]) lines.push(ls.second[i]); });
+ls.lines.forEach(function (l, i) { lines.push(stripInlineChords(l)); if (ls.second[i]) lines.push(ls.second[i]); });
 slide.elements[0].text = lines.join('\n');
 slide.elements[0].fontSize = perPage <= 2 ? 8 : perPage === 3 ? 7 : perPage === 4 ? 6.2 : 4.8;
 if (footer) slide.elements.push(C.makeElement('text', { text: footer, x: 15, y: 91, w: 70, h: 6, fontSize: 2.4, bold: false }));
@@ -603,9 +714,19 @@ main.appendChild(el(
 '<div class="row"><div class="grow"><label for="songAuthor">' + esc(t('author')) + '</label><input id="songAuthor"></div>' +
 '<div class="grow"><label for="songCcli">' + esc(t('ccli')) + '</label><input id="songCcli"></div></div>' +
 '<label for="songCopyright">' + esc(t('copyright')) + '</label><input id="songCopyright">' +
+'<div class="row"><div class="grow"><label for="songTags">' + esc(t('songTags')) + '</label><input id="songTags" placeholder="敬拜, 聖誕"></div>' +
+'<div class="grow"><label for="songKey">' + esc(t('songKey')) + '</label><input id="songKey" placeholder="G"></div>' +
+'<div class="grow"><label for="songBpm">' + esc(t('songBpm')) + '</label><input id="songBpm" type="number" min="0" placeholder="72"></div></div>' +
 '<label for="songText">' + esc(t('lyricsText')) + '</label><textarea id="songText" rows="9"></textarea>' +
 '<label for="songSecond">' + esc(t('secondLang')) + '</label><textarea id="songSecond" rows="4"></textarea>' +
 '<label for="songChords">' + esc(t('chords')) + '</label><input id="songChords" placeholder="G  C  D  Em">' +
+'<div class="row" style="margin-top:10px"><strong>' + esc(t('transpose')) + '</strong>' +
+'<button class="btn small" id="transposeDown" aria-label="-1">−1</button>' +
+'<span id="transposeVal" aria-live="polite">0 ' + esc(t('semitones')) + '</span>' +
+'<button class="btn small" id="transposeUp" aria-label="+1">+1</button>' +
+'<label>' + esc(t('capo')) + ' <select id="capoSelect" style="width:auto">' +
+[0,1,2,3,4,5,6,7].map(function (n) { return '<option>' + n + '</option>'; }).join('') + '</select></label>' +
+'<span id="keyDisplay" class="muted" aria-live="polite"></span></div>' +
 '<div class="row"><div class="grow"><label for="linesPerPage">' + esc(t('linesPerPage')) + '</label>' +
 '<select id="linesPerPage"><option>2</option><option>3</option><option selected>4</option><option>6</option></select></div></div>' +
 '<div class="row" style="margin-top:12px">' +
@@ -616,28 +737,53 @@ main.appendChild(el(
 '<button class="btn" id="songServiceBtn">' + esc(t('addToService')) + '</button></div>' +
 '<h3>' + esc(t('jumpSection')) + '</h3><div id="sectionChips"></div>' +
 '<h3>' + esc(t('songLibrary')) + '</h3>' +
-'<input id="songSearch" type="search" placeholder="' + esc(t('search')) + '"><div id="songList"></div>' +
+'<input id="songSearch" type="search" placeholder="' + esc(t('search')) + '">' +
+'<div class="row"><div class="grow"><label for="songTagFilter">' + esc(t('filterTag')) + '</label><select id="songTagFilter"></select></div>' +
+'<div class="grow"><label for="songKeyFilter">' + esc(t('filterKey')) + '</label><select id="songKeyFilter"></select></div></div>' +
+'<div id="songList"></div>' +
+'<div class="card"><h2>' + esc(t('ccliLog')) + '</h2><p class="muted small">' + esc(t('ccliLogHint')) + '</p>' +
+'<div id="ccliList"></div>' +
+'<div class="row" style="margin-top:10px"><button class="btn primary" id="exportCcliBtn">' + esc(t('exportCcliCsv')) + '</button>' +
+'<button class="btn danger" id="clearCcliBtn">' + esc(t('clearCcliLog')) + '</button></div>' +
+'<div class="notice">' + esc(t('streamingNote')) + '</div></div>' +
 '<div class="card">' + previewLiveHTML() + '</div>'));
 function refreshPreview() {
 var song = songFromForm(main);
-var deck = buildLyricDeck(song, +$('#linesPerPage', main).value);
+var deck = buildLyricDeck(song, +$('#linesPerPage', main).value, curTranspose);
 setPreview(deck, 0);
-var sections = {};
-deck.slides.forEach(function (s, i) {
-var m = (s.note || '').match(/\[(.+)\]/);
-if (m && !(m[1] in sections)) sections[m[1]] = i;
-});
-$('#sectionChips', main).innerHTML = Object.keys(sections).map(function (name) {
-return '<button class="chip" data-sec="' + sections[name] + '">' + esc(name) + '</button>';
+$('#transposeVal', main).textContent = (curTranspose > 0 ? '+' : '') + curTranspose + ' ' + t('semitones');
+var baseKey = song.key || (C.extractChords(song.text)[0] || (song.chords || '').trim().split(/\s+/)[0] || '');
+var sounding = baseKey ? C.transposeKey(baseKey, curTranspose) : '';
+$('#keyDisplay', main).textContent = sounding ?
+t('originalKey') + ': ' + sounding + ' · ' + t('playKey') + ': ' + C.capoKey(sounding, curCapo) +
+(deck.chords ? ' · ' + deck.chords : '') : (deck.chords || '');
+$('#sectionChips', main).innerHTML = C.sectionFirstPages(deck.slides).map(function (x) {
+return '<button class="chip" data-sec="' + x.page + '">' + esc(x.section) + '</button>';
 }).join('') || '<span class="muted">—</span>';
 $$('[data-sec]', main).forEach(function (b) { b.onclick = function () { previewIdx = +b.getAttribute('data-sec'); if (state.mode === 'simple') takeLive(); renderPreviewLive(); }; });
 }
+function fillSongFilters() {
+var tags = [], keys = [];
+state.songs.forEach(function (s) {
+C.parseTags(s.tags).forEach(function (tg) { if (tags.indexOf(tg) < 0) tags.push(tg); });
+if (s.key && keys.indexOf(s.key) < 0) keys.push(s.key);
+});
+[['#songTagFilter', tags], ['#songKeyFilter', keys]].forEach(function (cfg) {
+var sel = $(cfg[0], main), cur = sel.value;
+sel.innerHTML = '<option value="">' + esc(t('allFilter')) + '</option>' +
+cfg[1].sort().map(function (v) { return '<option' + (v === cur ? ' selected' : '') + '>' + esc(v) + '</option>'; }).join('');
+});
+}
 function renderSongList() {
-var q = ($('#songSearch', main).value || '').toLowerCase();
+fillSongFilters();
+var q = $('#songSearch', main).value || '';
 var list = state.songs.map(function (s, i) { return { s: s, i: i }; })
-.filter(function (x) { return !q || (x.s.title + x.s.text).toLowerCase().indexOf(q) >= 0; });
+.filter(function (x) { return C.songMatches(x.s, q, $('#songTagFilter', main).value, $('#songKeyFilter', main).value); });
 $('#songList', main).innerHTML = list.length ? list.map(function (x) {
-return '<div class="list-item"><span class="title">' + (x.s.fav ? '★ ' : '') + esc(x.s.title) + '</span>' +
+var meta = [x.s.key ? t('songKey') + ' ' + x.s.key : '', x.s.bpm ? x.s.bpm + ' BPM' : '',
+C.parseTags(x.s.tags).join(', '), x.s.author || '', x.s.ccli ? 'CCLI ' + x.s.ccli : ''].filter(Boolean).join(' · ');
+return '<div class="list-item"><span class="title">' + (x.s.fav ? '★ ' : '') + esc(x.s.title) +
+(meta ? '<br><span class="muted small">' + esc(meta) + '</span>' : '') + '</span>' +
 '<button class="btn small" data-load="' + x.i + '">' + esc(t('loadItem')) + '</button>' +
 '<button class="btn small" data-fav="' + x.i + '">★</button>' +
 '<button class="btn small danger" data-del="' + x.i + '">' + esc(t('delete')) + '</button></div>';
@@ -647,7 +793,9 @@ var s = state.songs[+b.getAttribute('data-load')]; curSongIdx = +b.getAttribute(
 $('#songTitle', main).value = s.title; $('#songAuthor', main).value = s.author || '';
 $('#songCcli', main).value = s.ccli || ''; $('#songCopyright', main).value = s.copyright || '';
 $('#songText', main).value = s.text; $('#songSecond', main).value = s.secondText || '';
-$('#songChords', main).value = s.chords || ''; refreshPreview();
+$('#songChords', main).value = s.chords || '';
+$('#songTags', main).value = s.tags || ''; $('#songKey', main).value = s.key || ''; $('#songBpm', main).value = s.bpm || '';
+curTranspose = 0; refreshPreview();
 }; });
 $$('[data-fav]', main).forEach(function (b) { b.onclick = function () { var s = state.songs[+b.getAttribute('data-fav')]; s.fav = !s.fav; save(); renderSongList(); }; });
 $$('[data-del]', main).forEach(function (b) { b.onclick = function () { state.songs.splice(+b.getAttribute('data-del'), 1); save(); renderSongList(); }; });
@@ -669,7 +817,9 @@ $('#exportAllSongsBtn', main).onclick = function () { downloadText('songs.txt', 
 $('#songSlidesBtn', main).onclick = function () {
 var song = songFromForm(main);
 var ls = C.paginateLyrics(song.text, song.secondText, +$('#linesPerPage', main).value);
-state.editorDeck = { title: song.title, aspect: '16:9', slides: C.slidesFromLyrics(ls, song.title, song.copyright) };
+state.editorDeck = { title: song.title, kind: 'lyrics', aspect: '16:9',
+song: { title: song.title, author: song.author || '', ccli: song.ccli || '' },
+slides: C.slidesFromLyrics(ls, song.title, C.copyrightLine(song)) };
 save(); showView('slides');
 };
 $('#songServiceBtn', main).onclick = function () { refreshPreview(); addDeckToService(previewDeck); };
@@ -677,6 +827,8 @@ $('#demoSongBtn', main).onclick = function () {
 $('#songTitle', main).value = 'Amazing Grace (public domain demo)';
 $('#songAuthor', main).value = 'John Newton, 1779';
 $('#songCopyright', main).value = 'Public domain';
+$('#songTags', main).value = 'hymn, demo'; $('#songKey', main).value = 'G'; $('#songBpm', main).value = '72';
+$('#songChords', main).value = 'G C G D';
 $('#songText', main).value = '[Verse 1]\nAmazing grace! how sweet the sound\nThat saved a wretch like me!\nI once was lost, but now am found;\nWas blind, but now I see.\n\n[Chorus]\n（示範副歌位置 — 請換上教會已授權歌詞）';
 refreshPreview();
 };
@@ -692,8 +844,28 @@ save(); renderSongList(); toast(t('done') + ': ' + added);
 });
 };
 $('#songSearch', main).addEventListener('input', renderSongList);
+$('#songTagFilter', main).onchange = renderSongList;
+$('#songKeyFilter', main).onchange = renderSongList;
+$('#transposeDown', main).onclick = function () { curTranspose = Math.max(-11, curTranspose - 1); refreshPreview(); };
+$('#transposeUp', main).onclick = function () { curTranspose = Math.min(11, curTranspose + 1); refreshPreview(); };
+$('#capoSelect', main).onchange = function (e) { curCapo = +e.target.value || 0; refreshPreview(); };
+function renderCcli() {
+ensureV12State();
+$('#ccliList', main).innerHTML = state.ccliLog.length ? state.ccliLog.slice().reverse().map(function (e) {
+return '<div class="list-item"><span class="title">' + esc(e.date) + ' · ' + esc(e.title) +
+'<br><span class="muted small">' + esc([e.author, e.ccli ? 'CCLI ' + e.ccli : ''].filter(Boolean).join(' · ')) + '</span></span></div>';
+}).join('') : '<p class="muted">' + esc(t('ccliEmpty')) + '</p>';
+}
+$('#exportCcliBtn', main).onclick = function () {
+shareOrDownload('ccli-report.csv', new Blob([C.ccliCsv(state.ccliLog)], { type: 'text/csv;charset=utf-8' }));
+};
+$('#clearCcliBtn', main).onclick = function () {
+if (!confirm(t('confirmClearCcli'))) return;
+state.ccliLog = []; save(); renderCcli();
+};
 bindPreviewLive(main);
 renderSongList();
+renderCcli();
 if (state.songs.length) { /* keep form empty until user picks */ }
 else $('#demoSongBtn', main).click();
 }
@@ -847,6 +1019,23 @@ main.appendChild(el(
 '<button class="btn accent" id="instantShow" style="font-size:1.2em">' + esc(t('showNow')) + '</button>' +
 '<button class="btn" id="instantClear">' + esc(t('clear')) + '</button>' +
 '<button class="btn primary" id="instantProject">⛶ ' + esc(t('startProject')) + '</button></div>' +
+'<div class="card"><h2>' + esc(t('carouselTitle')) + '</h2><p class="muted small">' + esc(t('carouselHint')) + '</p>' +
+'<label for="announceText">' + esc(t('announceText')) + '</label><textarea id="announceText" rows="3"></textarea>' +
+'<div class="row" style="margin-top:10px"><button class="btn primary" id="addAnnounceBtn">' + esc(t('addAnnounce')) + '</button>' +
+'<button class="btn" id="addDeckBtn">' + esc(t('addSlideGroup')) + '</button></div>' +
+'<div class="row"><div class="grow"><label for="carouselImage">' + esc(t('addImageItem')) + '</label><select id="carouselImage"></select></div>' +
+'<button class="btn" id="addImageBtn">' + esc(t('addImageItem')) + '</button></div>' +
+'<div id="carouselList" style="margin-top:10px"></div>' +
+'<div class="row"><label>' + esc(t('carouselSeconds')) + ' <input id="carouselSeconds" type="number" min="2" style="width:90px"></label>' +
+'<label class="check"><input type="checkbox" id="carouselLoop"> ' + esc(t('carouselLoop')) + '</label>' +
+'<div class="grow"><label for="carouselMusic">' + esc(t('carouselMusic')) + '</label><select id="carouselMusic"></select></div></div>' +
+'<div class="row" style="margin-top:12px"><button class="btn accent" id="startCarouselBtn" style="font-size:1.15em">⛶ ' + esc(t('startCarousel')) + '</button>' +
+'<button class="btn" id="stopCarouselBtn">' + esc(t('stopCarousel')) + '</button></div></div>' +
+'<div class="card"><h2>' + esc(t('countdownToTitle')) + '</h2>' +
+'<div class="row"><div class="grow"><label for="countdownTime">' + esc(t('countdownTargetTime')) + '</label>' +
+'<input id="countdownTime" type="time"></div>' +
+'<label class="check"><input type="checkbox" id="countdownAutoNext"> ' + esc(t('countdownAutoNext')) + '</label></div>' +
+'<div class="row" style="margin-top:12px"><button class="btn accent" id="startCountdownToBtn" style="font-size:1.15em">⛶ ' + esc(t('startCountdownTo')) + '</button></div></div>' +
 '<div class="card">' + previewLiveHTML() + '</div>'));
 $$('[data-preset]', main).forEach(function (b) { b.onclick = function () { $('#instantText', main).value = t(b.getAttribute('data-preset')); }; });
 $('#instantShow', main).onclick = function () {
@@ -861,6 +1050,7 @@ if ($('#projector').classList.contains('on')) renderProjector();
 };
 $('#instantProject', main).onclick = openProjector;
 bindPreviewLive(main);
+bindAnnounce(main);
 }
 
 /* ---------- media import centre ---------- */
@@ -2004,6 +2194,7 @@ try { wakeLockObj = await navigator.wakeLock.request('screen'); } catch (e) {}
 function closeProjector() {
 $('#projector').classList.remove('on');
 clearTimeout(autoTimer);
+stopCarouselMusic();
 if (document.fullscreenElement) document.exitFullscreen().catch(function () {});
 if (wakeLockObj) { wakeLockObj.release().catch(function () {}); wakeLockObj = null; }
 }
@@ -2024,11 +2215,18 @@ broadcastStage();
 }
 function stepLive(d) {
 if (!liveDeck.slides.length) return;
+if (d > 0 && liveIdx >= liveDeck.slides.length - 1 && liveDeck.loop) {
+liveIdx = 0;
+if ($('#projector').classList.contains('on')) renderProjector();
+renderPreviewLive();
+broadcastStage();
+return;
+}
 var next = Math.max(0, Math.min(liveDeck.slides.length - 1, liveIdx + d));
 if (next === liveIdx && d > 0) return;
 liveIdx = next;
 var s = liveDeck.slides[liveIdx];
-if (s && s.special === 'countdown' && !countdownEnd) countdownEnd = Date.now() + (s.seconds || 300) * 1000;
+if (s && s.special === 'countdown') countdownEnd = s.targetTime || countdownEnd || (Date.now() + (s.seconds || 300) * 1000);
 if ($('#projector').classList.contains('on')) renderProjector();
 renderPreviewLive();
 }
@@ -2220,6 +2418,16 @@ function fillEntryFromBuiltIn(entry) {
 if (entry.text || !entry.ref) return entry;
 ['CUV', 'WEB'].forEach(function (tr) {
 if (entry.text) return;
+var loaded = bibleBooks[tr] && bibleBooks[tr][entry.ref.bookId];
+if (loaded) {
+var full = C.versesFromBook(loaded, entry.ref);
+if (full.length) {
+entry.verses = full;
+entry.text = full.map(function (v) { return v.text; }).join('\n');
+if (!entry.translation) entry.translation = tr === 'CUV' ? '和合本（1919）' : 'World English Bible';
+return;
+}
+}
 var src = BIBLE.DEMO[tr][entry.ref.bookId + ' ' + entry.ref.chapter] || {};
 var verses = [];
 Object.keys(src).map(Number).sort(function (a, b) { return a - b; }).forEach(function (n) {
@@ -2232,6 +2440,10 @@ if (!entry.translation) entry.translation = tr === 'CUV' ? '和合本（1919）'
 }
 });
 return entry;
+}
+async function fillEntryFromBible(entry) {
+if (!entry.text && entry.ref) await loadBibleBook('CUV', entry.ref.bookId);
+return fillEntryFromBuiltIn(entry);
 }
 function bindVerseTools(main) {
 var host = $('#verseTools', main);
@@ -2278,19 +2490,23 @@ return '<div class="list-item"><span class="title">' + esc(x.e.refLabel) +
 '<button class="btn small" data-vservice="' + x.i + '">' + esc(t('addToService')) + '</button>' +
 '<button class="btn small danger" data-vdel="' + x.i + '">' + esc(t('delete')) + '</button></div>';
 }).join('') : '<p class="muted">—</p>';
-$$('[data-vshow]', host).forEach(function (b) { b.onclick = function () {
-var e = fillEntryFromBuiltIn(JSON.parse(JSON.stringify(state.verseLibrary[+b.getAttribute('data-vshow')])));
+$$('[data-vshow]', host).forEach(function (b) { b.onclick = async function () {
+var e = await fillEntryFromBible(JSON.parse(JSON.stringify(state.verseLibrary[+b.getAttribute('data-vshow')])));
 setPreview(verseEntryDeck(e, +($('#versesPerPage', main) ? $('#versesPerPage', main).value : 1)), 0);
 }; });
-$$('[data-vservice]', host).forEach(function (b) { b.onclick = function () {
-var e = fillEntryFromBuiltIn(JSON.parse(JSON.stringify(state.verseLibrary[+b.getAttribute('data-vservice')])));
+$$('[data-vservice]', host).forEach(function (b) { b.onclick = async function () {
+var e = await fillEntryFromBible(JSON.parse(JSON.stringify(state.verseLibrary[+b.getAttribute('data-vservice')])));
 addDeckToService(verseEntryDeck(e, 1));
 }; });
 $$('[data-vdel]', host).forEach(function (b) { b.onclick = function () {
 state.verseLibrary.splice(+b.getAttribute('data-vdel'), 1); save(); renderLibrary();
 }; });
 }
-function doImport(text, toService) {
+async function doImport(text, toService) {
+var pre = C.parseVerseTemplates(text);
+for (var pi = 0; pi < pre.entries.length; pi++) {
+if (!pre.entries[pi].text && pre.entries[pi].ref) await loadBibleBook('CUV', pre.entries[pi].ref.bookId);
+}
 var result = C.parseVerseTemplates(text);
 var existing = state.verseLibrary.map(function (e) { return e.refLabel; });
 var dups = C.findDuplicates(result.entries, existing);
@@ -2653,13 +2869,146 @@ $('#setMotion', main).onchange = function (e) { state.reduceMotion = e.target.ch
 $('#setWake', main).onchange = function (e) { state.wakeLock = e.target.checked; save(); };
 }
 
+/* ---------- carousel + countdown-to-time (v1.2.0) ---------- */
+var countdownAutoDone = false, carouselAudio = null;
+function maybeCountdownAutoNext() {
+var slide = liveDeck.slides[liveIdx];
+if (!slide || slide.special !== 'countdown' || !slide.targetTime || !slide.autoNext || countdownAutoDone) return;
+if (Date.now() < slide.targetTime) return;
+countdownAutoDone = true;
+if (liveIdx + 1 < liveDeck.slides.length) stepLive(1);
+else toast(t('countdownDone'));
+}
+function buildCarouselDeck() {
+ensureV12State();
+var deck = emptyDeck(t('carouselTitle'));
+deck.kind = 'carousel';
+deck.loop = !!state.carousel.loop;
+deck.musicId = state.carousel.musicId || '';
+state.carousel.items.forEach(function (item) {
+var secs = +item.seconds || +state.carousel.seconds || 8;
+if (item.type === 'announce') {
+var slide = C.makeSlide('announce');
+slide.bg = { kind: 'inherit' };
+slide.elements[0].text = item.text || '';
+slide.autoAdvance = secs;
+deck.slides.push(slide);
+} else if (item.type === 'deck' && item.deck) {
+(item.deck.slides || []).forEach(function (sl) {
+var copy = JSON.parse(JSON.stringify(sl));
+copy.autoAdvance = secs;
+deck.slides.push(copy);
+});
+} else if (item.type === 'image') {
+var meta = state.media.filter(function (m) { return m.id === item.mediaId; })[0];
+if (meta) { var img = mediaSlide(meta, {}); img.autoAdvance = secs; deck.slides.push(img); }
+}
+});
+return deck;
+}
+async function startCarouselMusic(musicId) {
+stopCarouselMusic();
+if (!musicId) return;
+var url = await mediaGetUrl(musicId);
+if (!url) return;
+carouselAudio = new Audio(url);
+carouselAudio.loop = true;
+carouselAudio.play().catch(function () {});
+}
+function stopCarouselMusic() {
+if (carouselAudio) { carouselAudio.pause(); carouselAudio = null; }
+}
+function bindAnnounce(main) {
+ensureV12State();
+function itemLabel(item) {
+return item.type === 'announce' ? '📣 ' + (item.text || '').split('\n')[0].slice(0, 40) :
+item.type === 'deck' ? '🖼 ' + (item.title || '') : '🎬 ' + (item.name || '');
+}
+function renderCarousel() {
+var box = $('#carouselList', main);
+box.innerHTML = state.carousel.items.length ? state.carousel.items.map(function (item, i) {
+return '<div class="list-item"><span class="title">' + (i + 1) + '. ' + esc(itemLabel(item)) + '</span>' +
+'<label>' + esc(t('carouselSeconds')) + ' <input type="number" min="2" data-csec="' + i + '" value="' + (item.seconds || state.carousel.seconds || 8) + '" style="width:80px"></label>' +
+'<button class="btn small" data-cup="' + i + '">▲</button><button class="btn small" data-cdown="' + i + '">▼</button>' +
+'<button class="btn small danger" data-cdel="' + i + '">' + esc(t('delete')) + '</button></div>';
+}).join('') : '<p class="muted">' + esc(t('carouselEmpty')) + '</p>';
+$$('[data-csec]', box).forEach(function (n) { n.onchange = function () {
+state.carousel.items[+n.getAttribute('data-csec')].seconds = Math.max(2, +n.value || 8); save(); }; });
+$$('[data-cup]', box).forEach(function (b) { b.onclick = function () { var i = +b.getAttribute('data-cup');
+if (i > 0) { state.carousel.items = C.moveItem(state.carousel.items, i, i - 1); save(); renderCarousel(); } }; });
+$$('[data-cdown]', box).forEach(function (b) { b.onclick = function () { var i = +b.getAttribute('data-cdown');
+if (i < state.carousel.items.length - 1) { state.carousel.items = C.moveItem(state.carousel.items, i, i + 1); save(); renderCarousel(); } }; });
+$$('[data-cdel]', box).forEach(function (b) { b.onclick = function () {
+state.carousel.items.splice(+b.getAttribute('data-cdel'), 1); save(); renderCarousel(); }; });
+var imgSel = $('#carouselImage', main);
+imgSel.innerHTML = state.media.filter(function (m) { return m.kind === 'image'; })
+.map(function (m) { return '<option value="' + m.id + '">' + esc(m.name) + '</option>'; }).join('');
+var musSel = $('#carouselMusic', main);
+musSel.innerHTML = '<option value="">' + esc(t('noMusic')) + '</option>' +
+state.media.filter(function (m) { return m.kind === 'audio'; })
+.map(function (m) { return '<option value="' + m.id + '"' + (m.id === state.carousel.musicId ? ' selected' : '') + '>' + esc(m.name) + '</option>'; }).join('');
+}
+$('#addAnnounceBtn', main).onclick = function () {
+var text = $('#announceText', main).value.trim();
+if (!text) return;
+state.carousel.items.push({ id: C.uid('car'), type: 'announce', text: text, seconds: +state.carousel.seconds || 8 });
+$('#announceText', main).value = ''; save(); renderCarousel();
+};
+$('#addDeckBtn', main).onclick = function () {
+var src = previewDeck.slides.length ? previewDeck : state.editorDeck;
+if (!src || !src.slides.length) { toast(t('emptyDeck')); return; }
+state.carousel.items.push({ id: C.uid('car'), type: 'deck', title: src.title || 'Slides',
+deck: C.sanitizeForStorage(JSON.parse(JSON.stringify(src))), seconds: +state.carousel.seconds || 8 });
+save(); renderCarousel();
+};
+$('#addImageBtn', main).onclick = function () {
+var id = $('#carouselImage', main).value;
+var meta = state.media.filter(function (m) { return m.id === id; })[0];
+if (!meta) { toast(t('emptyDeck')); return; }
+state.carousel.items.push({ id: C.uid('car'), type: 'image', mediaId: meta.id, name: meta.name, seconds: +state.carousel.seconds || 8 });
+save(); renderCarousel();
+};
+$('#carouselSeconds', main).value = state.carousel.seconds || 8;
+$('#carouselSeconds', main).onchange = function (e) { state.carousel.seconds = Math.max(2, +e.target.value || 8); save(); };
+$('#carouselLoop', main).checked = !!state.carousel.loop;
+$('#carouselLoop', main).onchange = function (e) { state.carousel.loop = e.target.checked; save(); };
+$('#carouselMusic', main).onchange = function (e) { state.carousel.musicId = e.target.value; save(); };
+$('#startCarouselBtn', main).onclick = function () {
+var deck = buildCarouselDeck();
+if (!deck.slides.length) { toast(t('carouselEmpty')); return; }
+setPreview(deck, 0); takeLive(); startCarouselMusic(deck.musicId); openProjector();
+};
+$('#stopCarouselBtn', main).onclick = function () { stopCarouselMusic(); clearTimeout(autoTimer); toast(t('stopCarousel')); };
+if (state.countdownTo.time) $('#countdownTime', main).value = state.countdownTo.time;
+$('#countdownAutoNext', main).checked = state.countdownTo.autoNext !== false;
+$('#startCountdownToBtn', main).onclick = function () {
+var time = $('#countdownTime', main).value;
+var target = C.countdownTarget(time);
+if (!target) { toast(t('error')); return; }
+state.countdownTo = { time: time, autoNext: $('#countdownAutoNext', main).checked };
+save();
+countdownAutoDone = false;
+var deck = emptyDeck(t('countdownToTitle'));
+deck.kind = 'countdown';
+deck.slides = [{ id: C.uid('slide'), special: 'countdown', targetTime: target,
+targetLabel: t('startsAt') + ' ' + time, autoNext: state.countdownTo.autoNext,
+bg: { kind: 'inherit' }, elements: [], note: '', transition: 'fade', autoAdvance: 0 }];
+var rest = buildCarouselDeck();
+deck.slides = deck.slides.concat(rest.slides);
+deck.loop = rest.loop; deck.musicId = rest.musicId;
+setPreview(deck, 0); takeLive(); openProjector();
+};
+renderCarousel();
+}
+
 /* ---------- clocks / countdown ---------- */
 function tickClocks() {
 var now = new Date();
 var hh = String(now.getHours()).padStart(2, '0'), mm = String(now.getMinutes()).padStart(2, '0');
 $$('[data-clock]').forEach(function (n) { n.textContent = hh + ':' + mm; });
 var remain = countdownEnd ? Math.max(0, (countdownEnd - Date.now()) / 1000) : 0;
-$$('[data-countdown]').forEach(function (n) { n.textContent = C.formatClock(remain); });
+$$('[data-countdown]').forEach(function (n) { n.textContent = C.formatHMS(remain); });
+maybeCountdownAutoNext();
 }
 setInterval(tickClocks, 500);
 
@@ -2715,6 +3064,11 @@ var ref = C.parseReference('約3:16-18');
 ok(ref && ref.bookId === 'JHN' && ref.verseEnd === 18, 'parse-ref');
 ok(C.paginateLyrics('[副歌]\na\nb\nc\nd\ne', '', 4).length === 2, 'lyrics-paginate');
 ok(Object.keys(I18N['zh-Hant']).length === Object.keys(I18N.en).length, 'i18n-aligned');
+ok(C.transposeChord('Bb', 2) === 'C' && C.transposeChords('[G]a [C]', 2) === '[A]a [D]', 'transpose');
+ok(C.capoKey('G', 2) === 'F', 'capo');
+ok(C.addCcliLog([{ date: '2026-12-20', title: 'A' }], { date: '2026-12-20', title: 'a' }).length === 1, 'ccli-dedupe');
+ok(C.nextCarouselIndex(2, 3, true) === 0 && C.countdownTarget('10:00', new Date(2026, 11, 20, 9, 0)) > 0, 'carousel-countdown');
+ok(typeof loadBibleBook === 'function' && !document.querySelector('script[src*="bible/CUV/PSA"]'), 'bible-lazy-not-preloaded');
 var tpl = C.parseVerseTemplates(VERSE_TEMPLATES['01-經文快速貼上範本.txt']);
 ok(tpl.entries.length === 2, 'verse-template');
 var passed = checks.filter(function (c) { return c[0]; }).length;
@@ -2793,6 +3147,8 @@ state.snapshots.editor = [{ id: 'demo-s2', time: Date.now() - 7200000, title: 'S
 }
 showView('history');
 }
+else if (demo === 'lyrics') showView('lyrics');
+else if (demo === 'announce') showView('instant');
 else if (demo === 'project') { showView('project'); }
 else showView('home');
 if (demo === 'projector') { showView('project'); openProjector(); }

@@ -1,7 +1,10 @@
-/* Public-domain demo passages ONLY. This is NOT a complete Bible.
-CUV = 和合本 1919 原版 (public domain; NOT 新標點和合本/和修).
-WEB = World English Bible (dedicated to public domain by eBible.org; name is a trademark of eBible.org, used only to identify the translation, text unmodified in wording).
-Punctuation follows common digital editions. Import your church's licensed / public-domain full text in the app.
+/* Full Bible texts live in bible/CUV/*.js and bible/WEB/*.js (66 books each,
+loaded lazily per book, runtime-cached by the service worker — NOT precached,
+so the first screen stays light).
+CUV = 和合本 1919 繁體全文 (public domain, CrossWire SWORD ChiUn; NOT 新標點和合本/和修).
+WEB = World English Bible full text (dedicated to public domain by eBible.org;
+name is a trademark of eBible.org, used only to identify the translation, wording unmodified).
+DEMO below is only an offline fallback excerpt set if a book file cannot load.
 See docs/授權來源.md */
 (function (root, factory) {
 if (typeof module === 'object' && module.exports) module.exports = factory();
@@ -39,8 +42,8 @@ WEB: {
 }
 };
 var TRANSLATIONS = [
-{id:'CUV', labelZh:'和合本 1919（公版示範節錄）', labelEn:'Chinese Union Version 1919 (public-domain demo excerpts)'},
-{id:'WEB', labelZh:'World English Bible（公版示範節錄）', labelEn:'World English Bible (public-domain demo excerpts)'},
+{id:'CUV', labelZh:'和合本 1919 繁體（全文）', labelEn:'Chinese Union Version 1919 Traditional (full text)'},
+{id:'WEB', labelZh:'World English Bible（全文）', labelEn:'World English Bible (full text)'},
 {id:'IMPORTED', labelZh:'教會匯入文本', labelEn:'Church-imported text'}
 ];
 return { DEMO: DEMO, TRANSLATIONS: TRANSLATIONS };

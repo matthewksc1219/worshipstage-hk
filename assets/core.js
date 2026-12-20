@@ -177,7 +177,7 @@ return m + ':' + (s < 10? '0': '') + s;
 function parseSongTxt(text, fallbackTitle) {
 var songs = [], cur = null;
 function start(title) {
-cur = { title: title || fallbackTitle || '未命名', author: '', ccli: '', copyright: '', lines: [], second: [] };
+cur = { title: title || fallbackTitle || '未命名', author: '', ccli: '', copyright: '', tags: '', key: '', bpm: '', chords: '', lines: [], second: [] };
 songs.push(cur);
 }
 String(text || '').replace(/\r\n/g, '\n').split('\n').forEach(function (raw) {
@@ -189,12 +189,17 @@ if ((m = line.match(/^@(作者|author)\s*[:：]\s*(.*)$/i))) { cur.author = m[2]
 if ((m = line.match(/^@CCLI\s*[:：]\s*(.*)$/i))) { cur.ccli = m[1].trim(); return; }
 if ((m = line.match(/^@(版權|版权|copyright)\s*[:：]\s*(.*)$/i))) { cur.copyright = m[2].trim(); return; }
 if ((m = line.match(/^@(第二語言|第二语言|second)\s*[:：]\s*(.*)$/i))) { cur.second.push(m[2]); return; }
+if ((m = line.match(/^@(標籤|标签|tags?)\s*[:：]\s*(.*)$/i))) { cur.tags = m[2].trim(); return; }
+if ((m = line.match(/^@(調性|调性|key)\s*[:：]\s*(.*)$/i))) { cur.key = m[2].trim(); return; }
+if ((m = line.match(/^@BPM\s*[:：]\s*(.*)$/i))) { cur.bpm = m[1].trim(); return; }
+if ((m = line.match(/^@(和弦|chords?)\s*[:：]\s*(.*)$/i))) { cur.chords = m[2].trim(); return; }
 cur.lines.push(line);
 });
 return songs.map(function (s) {
 while (s.lines.length && !s.lines[0].trim()) s.lines.shift();
 while (s.lines.length && !s.lines[s.lines.length - 1].trim()) s.lines.pop();
 return { title: s.title, author: s.author, ccli: s.ccli, copyright: s.copyright,
+tags: s.tags, key: s.key, bpm: s.bpm, chords: s.chords,
 text: s.lines.join('\n'), secondText: s.second.join('\n') };
 }).filter(function (s) { return s.text.trim() || s.title; });
 }
@@ -204,6 +209,10 @@ var out = ['# ' + (s.title || '未命名')];
 if (s.author) out.push('@作者: ' + s.author);
 if (s.ccli) out.push('@CCLI: ' + s.ccli);
 if (s.copyright) out.push('@版權: ' + s.copyright);
+if (s.tags) out.push('@標籤: ' + s.tags);
+if (s.key) out.push('@調性: ' + s.key);
+if (s.bpm) out.push('@BPM: ' + s.bpm);
+if (s.chords) out.push('@和弦: ' + s.chords);
 out.push(s.text || '');
 String(s.secondText || '').split('\n').forEach(function (l) { if (l.trim()) out.push('@第二語言: ' + l); });
 return out.join('\n');
@@ -728,6 +737,155 @@ next = pushSnapshot(next, makeBackup(currentData), 10);
 return { data: JSON.parse(JSON.stringify(target.data)), list: next, restored: target };
 }
 
+/* ---------- v1.2.0: bible full text / song library / chords / CCLI / carousel ---------- */
+/* chapters: array per chapter of verse strings (index 0 = verse 1).
+ref: parseReference result. Returns [{n, chapter, text}], empty verses skipped
+but original verse numbers preserved. */
+function versesFromBook(chapters, ref) {
+var out = [];
+if (!chapters || !ref) return out;
+for (var ch = ref.chapter; ch <= ref.endChapter; ch++) {
+var data = chapters[ch - 1] || [];
+for (var i = 0; i < data.length; i++) {
+var n = i + 1;
+var include = ref.wholeChapter ||
+(ch === ref.chapter && ch === ref.endChapter && n >= ref.verseStart && n <= ref.verseEnd) ||
+(ch === ref.chapter && ch !== ref.endChapter && n >= ref.verseStart) ||
+(ch === ref.endChapter && ch !== ref.chapter && n <= ref.verseEnd) ||
+(ch > ref.chapter && ch < ref.endChapter);
+if (include && data[i] && String(data[i]).trim()) out.push({ n: n, chapter: ch, text: data[i] });
+}
+}
+return out;
+}
+function parseTags(tags) {
+if (Array.isArray(tags)) return tags.map(function (x) { return String(x).trim(); }).filter(Boolean);
+return String(tags || '').split(/[,，、;；]/).map(function (x) { return x.trim(); }).filter(Boolean);
+}
+function songMatches(song, query, tag, key) {
+song = song || {};
+var q = String(query || '').trim().toLowerCase();
+if (q) {
+var hay = [song.title, song.author, song.text, song.tags, song.key, song.ccli].join(' ').toLowerCase();
+if (hay.indexOf(q) < 0) return false;
+}
+if (tag && parseTags(song.tags).indexOf(tag) < 0) return false;
+if (key && String(song.key || '').trim().toLowerCase() !== String(key).trim().toLowerCase()) return false;
+return true;
+}
+var NOTE_SHARP = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+var NOTE_FLAT = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'];
+var NOTE_INDEX = { C: 0, 'B#': 0, 'C#': 1, Db: 1, D: 2, 'D#': 3, Eb: 3, E: 4, Fb: 4, 'E#': 5, F: 5,
+'F#': 6, Gb: 6, G: 7, 'G#': 8, Ab: 8, A: 9, 'A#': 10, Bb: 10, B: 11, Cb: 11 };
+var CHORD_RE = /^([A-G](?:#|b)?)(m(?!aj)|maj|min|dim|aug|sus[24]?|add\d+|\d+|M)?([0-9]*(?:sus[24]?|add\d+)?(?:[#b]\d+)?)?(\/([A-G](?:#|b)?))?$/;
+function transposeNote(note, semitones, preferFlat) {
+var idx = NOTE_INDEX[note];
+if (idx === undefined) return note;
+var next = ((idx + semitones) % 12 + 12) % 12;
+var flat = preferFlat !== undefined ? preferFlat : /b/.test(note);
+return (flat ? NOTE_FLAT : NOTE_SHARP)[next];
+}
+function transposeChord(chord, semitones, preferFlat) {
+var c = String(chord || '').trim();
+var m = c.match(CHORD_RE);
+if (!m || NOTE_INDEX[m[1]] === undefined) return c;
+var flat = preferFlat !== undefined ? preferFlat : /b/.test(m[1]);
+var out = transposeNote(m[1], semitones, flat) + (m[2] || '') + (m[3] || '');
+if (m[5]) out += '/' + transposeNote(m[5], semitones, flat);
+return out;
+}
+/* Bracketed inline chords [C] in lyrics, or a plain chord line "G C D Em".
+Lyrics without brackets are never touched word-by-word. */
+function transposeChords(text, semitones, preferFlat) {
+var s = String(text || '');
+if (s.indexOf('[') >= 0) {
+return s.replace(/\[([^\]]+)\]/g, function (whole, inner) {
+var parts = inner.trim().split(/\s+/);
+if (!parts.every(function (p) { return CHORD_RE.test(p); })) return whole;
+return '[' + parts.map(function (p) { return transposeChord(p, semitones, preferFlat); }).join(' ') + ']';
+});
+}
+return s.split(/(\s+)/).map(function (tok) {
+return CHORD_RE.test(tok) ? transposeChord(tok, semitones, preferFlat) : tok;
+}).join('');
+}
+function extractChords(text) {
+var out = [];
+String(text || '').replace(/\[([^\]]+)\]/g, function (whole, inner) {
+inner.trim().split(/\s+/).forEach(function (p) { if (CHORD_RE.test(p) && out.indexOf(p) < 0) out.push(p); });
+return whole;
+});
+return out;
+}
+/* Capo: to sound in `key` with capo on fret n, play in capoKey(key, n). */
+function capoKey(key, capoFret) {
+var k = String(key || '').trim();
+if (!k) return '';
+var m = k.match(/^([A-G](?:#|b)?)(m)?$/);
+if (!m) return transposeChord(k, -(capoFret || 0));
+return transposeNote(m[1], -(capoFret || 0)) + (m[2] || '');
+}
+function soundingKey(playKey, capoFret) { return capoKey(playKey, -(capoFret || 0)); }
+function transposeKey(key, semitones) { return capoKey(key, -(semitones || 0)); }
+/* First slide index of each named section in a lyric deck's slides. */
+function sectionFirstPages(slides) {
+var seen = {}, out = [];
+(slides || []).forEach(function (s, i) {
+var name = s.section || ((s.note || '').match(/\[(.+)\]/) || [])[1] || '';
+if (name && !(name in seen)) { seen[name] = i; out.push({ section: name, page: i }); }
+});
+return out;
+}
+function copyrightLine(song) {
+song = song || {};
+var parts = [];
+if (song.copyright) parts.push(song.copyright);
+if (song.author) parts.push(song.author);
+if (song.ccli) parts.push('CCLI ' + song.ccli);
+return parts.join(' · ');
+}
+/* CCLI usage log: one entry per song per day (dedupe by date + title). */
+function addCcliLog(list, entry) {
+var out = (list || []).slice();
+if (!entry || !entry.title || !entry.date) return out;
+var exists = out.some(function (e) {
+return e.date === entry.date && String(e.title).trim().toLowerCase() === String(entry.title).trim().toLowerCase();
+});
+if (!exists) out.push({ date: entry.date, title: entry.title, author: entry.author || '', ccli: entry.ccli || '' });
+return out;
+}
+function csvCell(v) {
+var s = String(v == null ? '' : v);
+return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
+function ccliCsv(list) {
+var rows = [['日期', '歌名', '作者', 'CCLI編號']];
+(list || []).slice().sort(function (a, b) { return String(a.date).localeCompare(String(b.date)); })
+.forEach(function (e) { rows.push([e.date, e.title, e.author || '', e.ccli || '']); });
+return '﻿' + rows.map(function (r) { return r.map(csvCell).join(','); }).join('\r\n') + '\r\n';
+}
+/* Countdown to a clock time "HH:MM" (next occurrence; past time = tomorrow). */
+function countdownTarget(timeStr, now) {
+var m = String(timeStr || '').match(/^(\d{1,2}):(\d{2})$/);
+if (!m) return 0;
+var base = now ? new Date(now.getTime()) : new Date();
+var target = new Date(base.getFullYear(), base.getMonth(), base.getDate(), +m[1], +m[2], 0, 0);
+if (target.getTime() <= base.getTime()) target.setDate(target.getDate() + 1);
+return target.getTime();
+}
+function nextCarouselIndex(idx, total, loop) {
+if (!total || total < 1) return 0;
+if (idx + 1 < total) return idx + 1;
+return loop ? 0 : total - 1;
+}
+function formatHMS(totalSeconds) {
+totalSeconds = Math.max(0, Math.round(totalSeconds));
+var h = Math.floor(totalSeconds / 3600), m = Math.floor(totalSeconds % 3600 / 60), s = totalSeconds % 60;
+var pad = function (n) { return (n < 10 ? '0' : '') + n; };
+return h > 0 ? h + ':' + pad(m) + ':' + pad(s) : m + ':' + pad(s);
+}
+
+
 return {
 BOOKS: BOOKS, findBook: findBook, parseReference: parseReference,
 paginateVerses: paginateVerses, paginateLyrics: paginateLyrics,
@@ -744,6 +902,12 @@ parseVerseTemplates: parseVerseTemplates, parseCsvRows: parseCsvRows,
 findDuplicates: findDuplicates, detectReferenceInText: detectReferenceInText,
 aspectRatio: aspectRatio, outputRect: outputRect, safeScale: safeScale, parseCanvaUrl: parseCanvaUrl, parseRels: parseRels, resolvePart: resolvePart, parsePptxPresentation: parsePptxPresentation, parsePptxSlide: parsePptxSlide, parsePptxNotes: parsePptxNotes, keynoteClassify: keynoteClassify,
 historyKey: historyKey, addHistory: addHistory, removeHistory: removeHistory,
-sanitizeForStorage: sanitizeForStorage, pushSnapshot: pushSnapshot, restoreSnapshot: restoreSnapshot
+sanitizeForStorage: sanitizeForStorage, pushSnapshot: pushSnapshot, restoreSnapshot: restoreSnapshot,
+versesFromBook: versesFromBook, parseTags: parseTags, songMatches: songMatches,
+transposeChord: transposeChord, transposeChords: transposeChords, extractChords: extractChords,
+capoKey: capoKey, soundingKey: soundingKey, transposeKey: transposeKey,
+sectionFirstPages: sectionFirstPages, copyrightLine: copyrightLine,
+addCcliLog: addCcliLog, ccliCsv: ccliCsv, countdownTarget: countdownTarget,
+nextCarouselIndex: nextCarouselIndex, formatHMS: formatHMS
 };
 });

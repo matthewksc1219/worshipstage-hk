@@ -1,5 +1,9 @@
-/* WorshipStage HK service worker — offline app shell. User media/data stay in IndexedDB/localStorage. */
-var CACHE = 'worshipstage-hk-v1.1.0';
+/* WorshipStage HK service worker — offline app shell. User media/data stay in IndexedDB/localStorage.
+Bible book files (bible/CUV|WEB/*.js) are runtime-cached on first use per book,
+deliberately NOT precached, so install and first screen stay light. The bible
+cache survives app version updates. */
+var CACHE = 'worshipstage-hk-v1.2.0';
+var BIBLE_CACHE = 'worshipstage-hk-bible-v1';
 var ASSETS = [
 '.', 'index.html', 'stage.html', 'manifest.webmanifest', 'version.json',
 'assets/style.css', 'assets/core.js', 'assets/i18n.js', 'assets/bible-data.js',
@@ -12,7 +16,7 @@ e.waitUntil(caches.open(CACHE).then(function (c) { return c.addAll(ASSETS); }).t
 });
 self.addEventListener('activate', function (e) {
 e.waitUntil(caches.keys().then(function (keys) {
-return Promise.all(keys.filter(function (k) { return k !== CACHE; }).map(function (k) { return caches.delete(k); }));
+return Promise.all(keys.filter(function (k) { return k !== CACHE && k !== BIBLE_CACHE; }).map(function (k) { return caches.delete(k); }));
 }).then(function () { return self.clients.claim(); }));
 });
 self.addEventListener('fetch', function (e) {
@@ -23,11 +27,13 @@ if (url.pathname.endsWith('version.json')) {
 e.respondWith(fetch(e.request).catch(function () { return caches.match(e.request); }));
 return;
 }
-e.respondWith(caches.match(e.request).then(function (hit) {
+var cacheName = /\/bible\/(CUV|WEB)\/[^/]+\.js$/.test(url.pathname) ? BIBLE_CACHE : CACHE;
+e.respondWith(caches.open(cacheName).then(function (cache) {
+return cache.match(e.request).then(function (hit) {
 return hit || fetch(e.request).then(function (resp) {
-var copy = resp.clone();
-caches.open(CACHE).then(function (c) { c.put(e.request, copy); });
+if (resp.ok) cache.put(e.request, resp.clone());
 return resp;
+});
 });
 }));
 });

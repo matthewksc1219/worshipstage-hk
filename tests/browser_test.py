@@ -62,7 +62,11 @@ for name, size, query in [("ipad-landscape-slides", "1180,820", "?demo=slides"),
                           ("ipad-landscape-projector", "1180,820", "?demo=projector"),
                           ("projector-1920x1080", "1920,1080", "?demo=projector"),
                           ("projector-4x3", "1024,768", "?demo=projector"),
-                          ("test-pattern-1920x1080", "1920,1080", "?demo=testpattern")]:
+                          ("test-pattern-1920x1080", "1920,1080", "?demo=testpattern"),
+                          ("ipad-portrait-lyrics", "820,1180", "?demo=lyrics"),
+                          ("ipad-landscape-lyrics", "1180,820", "?demo=lyrics"),
+                          ("ipad-portrait-announce", "820,1180", "?demo=announce"),
+                          ("ipad-landscape-announce", "1180,820", "?demo=announce")]:
     out = SHOTS / f"{name}.png"
     run_chrome([f"--window-size={size}", f"--screenshot={out}", BASE + query])
     ok(out.exists() and out.stat().st_size > 5000,
@@ -71,6 +75,14 @@ for name, size, query in [("ipad-landscape-slides", "1180,820", "?demo=slides"),
 res = run_chrome(["--dump-dom", BASE + "?demo=scripture&autotest=1"])
 ok("經文庫" in res.stdout, "verse library visible on scripture page")
 ok("下載範本" in res.stdout or "01-經文快速貼上範本" in res.stdout, "template download buttons visible")
+res = run_chrome(["--dump-dom", BASE + "?demo=scripture&autotest=1"])
+ok("神愛世人" in res.stdout and "書卷" in res.stdout, "full Bible lazy-loaded John 3:16 + book picker")
+ok("和合本 1919 繁體（全文）" in res.stdout, "full-text translation label")
+res = run_chrome(["--dump-dom", BASE + "?demo=lyrics&autotest=1"])
+ok("CCLI 使用紀錄" in res.stdout and "移調" in res.stdout and "標籤" in res.stdout, "lyrics tags/transpose/CCLI log visible")
+ok("串流" in res.stdout, "streaming licence reminder visible")
+res = run_chrome(["--dump-dom", BASE + "?demo=announce&autotest=1"])
+ok("宣佈輪播" in res.stdout and "倒數到開場時間" in res.stdout, "carousel + countdown-to-time visible")
 res = run_chrome(["--dump-dom", BASE + "?demo=history&autotest=1"])
 ok("最近記錄" in res.stdout and "自動儲存版本" in res.stdout, "history centre + snapshots visible")
 ok("之前幾次記錄" in res.stdout or "最近記錄" in res.stdout, "history entry visible")

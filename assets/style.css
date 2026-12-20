@@ -166,3 +166,6 @@ select.lang{padding:8px 4px}
 
 .chip[data-tpl]{background:var(--gold-soft);border-color:var(--gold-line)}
 @media (max-width:1024px){nav.tabs{-webkit-mask-image:linear-gradient(90deg,#000 92%,transparent);mask-image:linear-gradient(90deg,#000 92%,transparent)}}
+/* v1.2.0 scripture pickers stay compact on iPad portrait */
+.row .grow:has(> select#bookSelect),.row .grow:has(> select#chapterSelect),
+.row .grow:has(> select#verseFromSelect),.row .grow:has(> select#verseToSelect){flex:1 1 140px}

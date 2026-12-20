@@ -193,6 +193,81 @@ ok(C.restoreSnapshot(snaps, 'missing', current, d => ({ id: 'x', data: d })) ===
 const backAgain = C.restoreSnapshot(restored.list, 'backup', restored.data, data => ({ id: 'backup2', time: 101, title: data.name, count: 1, data }));
 ok(backAgain && backAgain.data.items[0].title === 'current-work', 'can restore back to pre-restore backup');
 
+
+/* v1.2.0: full Bible integrity (66 books / 1189 chapters / spot checks) */
+function loadBibleDir(tr) {
+const dir = path.join(__dirname, '..', 'bible', tr);
+const books = {};
+global.window = { __BIBLE_BOOK__: (t, b, data) => { books[b] = data; } };
+fs.readdirSync(dir).filter(f => f.endsWith('.js')).forEach(f => {
+eval(fs.readFileSync(path.join(dir, f), 'utf8'));
+});
+return books;
+}
+for (const tr of ['CUV', 'WEB']) {
+const books = loadBibleDir(tr);
+eq(Object.keys(books).length, 66, tr + ' 66 books');
+eq(Object.values(books).reduce((a, b) => a + b.length, 0), 1189, tr + ' 1189 chapters');
+eq(books.GEN[0].length, 31, tr + ' Genesis 1 has 31 verses');
+eq(books.PSA[22].length, 6, tr + ' Psalm 23 has 6 verses');
+eq(books.JHN[2].length, 36, tr + ' John 3 has 36 verses');
+eq(books.REV.length, 22, tr + ' Revelation 22 chapters');
+eq(books.REV[21].length, 21, tr + ' Revelation 22 last verse is 21');
+ok(C.BOOKS.every(b => books[b.id] && books[b.id].length === b.chapters), tr + ' chapter counts match BOOKS table');
+const total = Object.values(books).flat().flat().filter(v => v && v.trim()).length;
+ok(total > 31000, tr + ' verses with text ' + total);
+}
+const cuv = loadBibleDir('CUV');
+ok(cuv.JHN[2][15].indexOf('神愛世人') >= 0, 'CUV John 3:16 full text');
+ok(cuv.PSA[22][0].indexOf('耶和華是我的牧者') >= 0, 'CUV Psalm 23:1 full text');
+const web = loadBibleDir('WEB');
+ok(/God so loved/.test(web.JHN[2][15]), 'WEB John 3:16 full text');
+eq(C.versesFromBook(cuv.JHN, C.parseReference('約3:16-18')).length, 3, 'versesFromBook range');
+eq(C.versesFromBook(cuv.PSA, C.parseReference('詩23')).length, 6, 'versesFromBook whole chapter');
+ok(!fs.existsSync(path.join(__dirname, '..', 'bible', 'ASV')), 'no ASV/KJV/CUVS bundled');
+
+/* v1.2.0: song library fields / transpose / capo */
+eq(C.transposeChord('Bb', 2), 'C', 'transpose Bb +2');
+eq(C.transposeChord('F#m7', -1), 'Fm7', 'transpose F#m7 -1');
+eq(C.transposeChord('G/B', 2), 'A/C#', 'transpose slash chord');
+eq(C.transposeChord('Am', 3), 'Cm', 'transpose minor');
+eq(C.transposeChords('[C]hello [G/B]world', 2), '[D]hello [A/C#]world', 'transpose inline chords only');
+eq(C.transposeChords('[副歌] sing', 2), '[副歌] sing', 'section marker not transposed');
+eq(C.transposeChords('G C D Em', 2), 'A D E F#m', 'transpose chord line');
+eq(C.extractChords('[C]x[G]y[C]'), ['C', 'G'], 'extract inline chords');
+eq(C.capoKey('G', 2), 'F', 'capo 2 sounding G play F');
+eq(C.soundingKey('F', 2), 'G', 'capo sounding key');
+eq(C.transposeKey('Bb', 2), 'C', 'transpose key');
+eq(C.parseTags('敬拜, 聖誕、回應'), ['敬拜', '聖誕', '回應'], 'parse tags');
+ok(C.songMatches({ title: 'A', tags: '敬拜,聖誕', key: 'G', text: '' }, '', '聖誕', 'g'), 'song filter tag+key');
+ok(!C.songMatches({ title: 'A', tags: '敬拜', key: 'G', text: '' }, '', '聖誕', ''), 'song filter excludes');
+const songRt = C.parseSongTxt(C.exportSongsTxt([{ title: '歌', author: 'Au', ccli: '9', tags: '敬拜', key: 'Bb', bpm: '72', chords: 'Bb Eb', text: 'line', secondText: '' }]));
+eq([songRt[0].tags, songRt[0].key, songRt[0].bpm, songRt[0].chords], ['敬拜', 'Bb', '72', 'Bb Eb'], 'song txt new fields round trip');
+eq(C.sectionFirstPages(C.paginateLyrics('[主歌]\na\nb\nc\nd\ne\n\n[副歌]\nf', '', 4)),
+[{ section: '主歌', page: 0 }, { section: '副歌', page: 2 }], 'section first pages');
+eq(C.copyrightLine({ author: 'Au', ccli: '123' }), 'Au · CCLI 123', 'copyright line author + CCLI');
+
+/* v1.2.0: CCLI log + CSV */
+let log = C.addCcliLog([], { date: '2026-12-20', title: 'Amazing Grace', author: 'Newton', ccli: '22025' });
+log = C.addCcliLog(log, { date: '2026-12-20', title: 'amazing grace', author: 'Newton', ccli: '22025' });
+eq(log.length, 1, 'ccli same day same song dedupe');
+log = C.addCcliLog(log, { date: '2026-12-21', title: 'Amazing Grace', author: 'Newton', ccli: '22025' });
+eq(log.length, 2, 'ccli different day kept');
+const csv = C.ccliCsv(log);
+ok(csv.indexOf('日期,歌名,作者,CCLI編號') >= 0 && csv.indexOf('2026-12-20,Amazing Grace,Newton,22025') >= 0, 'ccli csv header + row');
+ok(C.ccliCsv([{ date: '2026-12-20', title: 'A, "B"', author: '', ccli: '' }]).indexOf('"A, ""B"""') >= 0, 'ccli csv escaping');
+
+/* v1.2.0: carousel + countdown */
+eq(C.nextCarouselIndex(0, 3, true), 1, 'carousel next');
+eq(C.nextCarouselIndex(2, 3, true), 0, 'carousel loop wrap');
+eq(C.nextCarouselIndex(2, 3, false), 2, 'carousel no loop stays');
+const target = C.countdownTarget('10:30', new Date(2026, 11, 20, 9, 0));
+eq(new Date(target).getHours() * 60 + new Date(target).getMinutes(), 630, 'countdown target today');
+ok(C.countdownTarget('10:30', new Date(2026, 11, 20, 11, 0)) > new Date(2026, 11, 21, 0, 0).getTime(), 'countdown past time rolls to tomorrow');
+eq(C.countdownTarget('bad'), 0, 'countdown invalid time');
+eq(C.formatHMS(3661), '1:01:01', 'format HMS');
+eq(C.formatHMS(65), '1:05', 'format HMS under hour');
+
 /* PowerPoint / Keynote parsing with bundled JSZip + fixtures */
 const JSZip = require('../vendor/jszip.min.js');
 (async function () {
@@ -225,7 +300,7 @@ eq(C.keynoteClassify(Object.keys(keyPdf.files)).type, 'preview-pdf', 'keynote pr
 const keyCover = await JSZip.loadAsync(fs.readFileSync(path.join(__dirname, 'fixtures', 'test-cover.key')));
 eq(C.keynoteClassify(Object.keys(keyCover.files)).type, 'cover-only', 'keynote cover-only branch');
 eq(C.keynoteClassify(['Index/Document.iwa']).type, 'none', 'keynote no preview branch');
-ok(Object.keys(I18N['zh-Hant']).length === 345, 'i18n 345 keys after history');
+ok(Object.keys(I18N['zh-Hant']).length === 391, 'i18n 391 keys after v1.2.0');
 } catch (e) {
 fail++; console.log('  FAIL - pptx/keynote async tests: ' + e.message);
 }
